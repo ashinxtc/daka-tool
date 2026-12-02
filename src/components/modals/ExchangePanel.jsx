@@ -3,7 +3,7 @@ import React from 'react';
 import QRCode from 'qrcode';
 import { EXCHANGE_WORKER_URL } from '../../constants/api.js';
 import {exchangeCny} from '../../../shared/gold-balance.js';
-import {exchangeRequest,pendingExchange,clearExchangeIntent,confirmExchangeIntent} from '../../utils/exchangeTransport.js';
+import {exchangeRequest,pendingExchange,clearExchangeIntent,confirmExchangeIntent,readExchangeRoute} from '../../utils/exchangeTransport.js';
 import { getLocalDateKey } from '../../utils/date.js';
 import { storage } from '../../utils/storage.js';
 import { readStoredString } from '../../utils/storedValues.js';
@@ -114,13 +114,45 @@ export const ExchangePanel = ({
     setWheelHistory, 
     tasks = {} 
 }) => {
-    const [secureLimits,setSecureLimits]=React.useState(null);
-    const protectedFamily=!!(syncCode && secureLimits?.rateMicros);
+    const [config, setConfig] = React.useState(null);
+    const [quoteRevision, refreshQuote] = React.useReducer(n => n + 1, 0);
+    const currentConfig = syncCode && config?.code === syncCode ? config : null;
+    const mode = syncCode ? currentConfig?.mode : 'legacy';
+    const protectedFamily = mode === 'secure';
+    const secureLimits = protectedFamily ? currentConfig.limits : null;
+    const routeMessage = currentConfig?.error || (!mode ? '正在确认家庭兑换方式…'
+        : protectedFamily && !secureLimits?.rateMicros ? '尚未取得云端兑换报价，请重新打开钱庄查询。' : '');
+
+    React.useEffect(() => {
+        if (!show || !syncCode) {
+            setConfig(null);
+            return;
+        }
+        let active = true;
+        const controller = new AbortController();
+        const update = state => { if (active) setConfig({ code: syncCode, ...state }); };
+        async function load() {
+            let route;
+            try {
+                route = await withRequestTimeout(signal => readExchangeRoute(syncCode, signal), 8000, controller.signal);
+                update(route);
+                if (route.mode === 'secure') {
+                    const data = await withRequestTimeout(signal => exchangeRequest(syncCode, 'limits', { signal }), 15000, controller.signal);
+                    update({ ...route, limits: data.limits });
+                }
+            } catch (error) {
+                update({ ...route, error: `${error.message || '获取兑换配置失败'}，请重新打开钱庄重试。` });
+            }
+        }
+        load();
+        return () => { active = false; controller.abort(); };
+    }, [show, syncCode, quoteRevision]);
     const fetchWithTimeout=async(url,options={},timeoutMs=8000)=>{
         const target=new URL(url,location.origin),match=/^\/api\/exchange\/(apply|verify|cancel|order|status)$/.exec(target.pathname);
-        if(!match||!syncCode){
+        if(!match||!syncCode||mode==='legacy'){
             return await legacyFetchWithTimeout(url,options,timeoutMs);
         }
+        if (!protectedFamily) throw new Error(routeMessage);
         const op=match[1];
         try{
             let body=options.body?JSON.parse(options.body):undefined;
@@ -132,13 +164,12 @@ export const ExchangePanel = ({
         }catch(error){
             if(op==='apply'&&['QUOTE_CHANGED','LIMIT','CHILD_REQUIRED','INSUFFICIENT_BALANCE','DAILY_LIMIT','WEEKLY_LIMIT','PENDING_ORDER'].includes(error.code)){
                 clearExchangeIntent(syncCode,activeChild);
-                setSecureLimits(null);
-                exchangeRequest(syncCode,'limits').then(d=>setSecureLimits(d.limits)).catch(()=>{});
+                setConfig({ code: syncCode, mode: 'secure' });
+                refreshQuote();
             }
             throw error;
         }
     };
-    React.useEffect(()=>{let active=true;if(show&&syncCode){setSecureLimits(null);exchangeRequest(syncCode,'limits').then(d=>{if(active&&d?.limits){setSecureLimits(d.limits);}}).catch(e=>{if(active)console.warn('获取兑换限额失败:',e.message);});}return()=>{active=false;};},[show,syncCode]);
     const [rate, setRate] = React.useState(null);
     const [knowledge, setKnowledge] = React.useState(null);
     const [applying, setApplying] = React.useState(false);
@@ -381,7 +412,7 @@ export const ExchangePanel = ({
     const pendingOrderId = applyResult?.isOffline ? null : applyResult?.applyId;
 
     React.useEffect(() => {
-        if (!show || (!syncCode && !activeChild)) return;
+        if (!show || !mode || (!syncCode && !activeChild)) return;
         const effectiveCode = syncCode || 'local_' + activeChild;
         const historyKey = `app_exchange_records_history_${activeChild}`;
         const ticketKey = `app_offline_exchange_${activeChild}`;
@@ -524,7 +555,7 @@ export const ExchangePanel = ({
             window.removeEventListener('pagehide', hide);
             window.removeEventListener('pageshow', showPage);
         };
-    }, [show, syncCode, activeChild]);
+    }, [show, syncCode, activeChild, mode]);
 
     React.useEffect(() => {
         if (pendingOrderId) refreshRecordsRef.current?.();
@@ -559,9 +590,13 @@ export const ExchangePanel = ({
     const totalCny = (totalGold * cnyPerGold).toFixed(2);
 
     // 门槛配置
-    const minGoldLimit = (() => { 
-        if(protectedFamily && secureLimits?.minGold)return secureLimits.minGold;
-        try { return parseInt(storage.getItem('app_exchange_min_gold') || '1', 10); } catch(e) { return 1; } 
+    const minGoldLimit = (() => {
+        const serverMinimum = currentConfig?.limits?.minGold || 1;
+        if (protectedFamily) return serverMinimum;
+        try {
+            const localMinimum = parseInt(storage.getItem('app_exchange_min_gold'), 10) || 1;
+            return Math.max(localMinimum, serverMinimum);
+        } catch { return serverMinimum; }
     })();
     // 最低人民币起兑值
     const minCny = (minGoldLimit * cnyPerGold).toFixed(2);
@@ -592,7 +627,7 @@ export const ExchangePanel = ({
     const isZero = exchangeMode === 'gold' ? (neededGold <= 0) : (targetCny <= 0);
     const isExceeding = neededGold > totalGold;
     const isBelowMin = neededGold < minGoldLimit;
-    const canSubmit = !isZero && !isExceeding && !isBelowMin && !applying&&(!protectedFamily||!!secureLimits);
+    const canSubmit = !isZero && !isExceeding && !isBelowMin && !applying && !routeMessage;
 
     // 模式切换联动函数：切换时将另一侧的换算值作为初始值，平滑衔接
     const handleSwitchMode = (mode) => {
@@ -615,7 +650,7 @@ export const ExchangePanel = ({
 
     const verifyUrl = (() => {
         if (!show || !applyResult?.applyId || (applyResult.childName && applyResult.childName !== activeChild)) return '';
-        if (protectedFamily) {
+        if (protectedFamily || applyResult.applyId.startsWith('exs_')) {
             return `${location.origin}/exchange-verify.html?family=${encodeURIComponent(syncCode)}&id=${encodeURIComponent(applyResult.applyId)}&secure=1`;
         }
         const offlineParam = applyResult.isOffline ? `&offline=1&code=${applyResult.verifyCode}` : '';
@@ -673,7 +708,7 @@ export const ExchangePanel = ({
 
     // 7. 提交兑换申请
     const handleApply = async () => {
-        if(protectedFamily&&!secureLimits)return showToast('warning','正在获取云端兑换限额与实时汇率，请稍候...');
+        if(routeMessage)return showToast('warning', routeMessage);
         if (isZero) return showToast('warning', exchangeMode === 'gold' ? '请输入要兑换的金元宝数量' : '请输入要兑换的现金金额');
         if (isBelowMin) return showToast('warning', `最低起兑门槛为 ${minGoldLimit} 金元宝（约合 ¥${minCny} 元）`);
         if (isExceeding) return showToast('warning', `金元宝储蓄不足！您当前最多可兑换 ¥${maxCny} 元（现有 ${totalGold.toLocaleString()} 金元宝）`);
@@ -772,7 +807,7 @@ export const ExchangePanel = ({
                 showToast('error', data.error || '申请提交失败，请重试');
             }
         } catch (e) {
-            if(syncCode){showToast('error',`${e.message||'云端尚未确认。'} 未生成离线单，也未扣款；网络恢复后可重试原申请。`);return;}
+            if(syncCode){showToast('error',`${e.message||'云端尚未确认。'} 请先查看待核销申请。申请阶段不会扣款。`);refreshRecords();return;}
             // 离线极致兜底：当云端网络异常或超时，自动生成离线防伪单，绝不阻断孩子！
             const localApplyId = `ex_local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
             const localVerifyCode = String(Math.floor(1000 + Math.random() * 9000));
@@ -805,9 +840,9 @@ export const ExchangePanel = ({
     };
 
     // 家长当面核销（即使完全无网也能瞬间完成结清与扣减）
-    const handleParentDirectVerify = () => {
-        if (!applyResult) return;
-        if (!applyResult.isOffline && (applyResult?.applyId?.startsWith('exs_') || (typeof deviceAccess !== 'undefined' && deviceAccess.required && deviceAccess.required(syncCode)))) {
+    const handleParentDirectVerify = async () => {
+        if (!applyResult || applying) return;
+        if (!applyResult.isOffline && (protectedFamily || applyResult.applyId?.startsWith('exs_'))) {
             location.assign(`/exchange-verify.html?family=${encodeURIComponent(syncCode)}&id=${encodeURIComponent(applyResult.applyId)}&secure=1`);return;
         }
         const parentPwd = readStoredString(storage.getItem('app_settings_password'));
@@ -832,6 +867,26 @@ export const ExchangePanel = ({
         const historyKey = `${activeChild}-EXCHANGE-${applyResult.applyId}`;
         const cny = applyResult.cnyAmount || targetCny;
         const gold = applyResult.goldAmount || neededGold;
+
+        if (!applyResult.isOffline) {
+            setApplying(true);
+            try {
+                const response = await fetchWithTimeout(`${EXCHANGE_WORKER_URL}/api/exchange/verify`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ applyId: applyResult.applyId, verifyCode: String(applyResult.verifyCode).trim() }),
+                }, 4000);
+                const data = await response.json();
+                if (!response.ok || !data.ok) throw new Error(data.error || '核销失败');
+                if (data.record?.status === 'verified' && data.record.id === applyResult.applyId
+                    && data.record.childName === activeChild) settleVerifiedOrder(data.record);
+            } catch (error) {
+                showToast('error', `${error.message}，正在查询订单状态。`);
+            } finally {
+                setApplying(false);
+                refreshRecords();
+            }
+            return;
+        }
 
         // 1. 扣减金元宝
         setWheelHistory(wh => {
@@ -861,15 +916,6 @@ export const ExchangePanel = ({
         });
 
         storage.removeItem(`app_offline_exchange_${activeChild}`);
-
-        if (!applyResult.isOffline) {
-            // 云端单异步核销结清
-            fetchWithTimeout(`${EXCHANGE_WORKER_URL}/api/exchange/verify`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ applyId: applyResult.applyId, verifyCode: String(applyResult.verifyCode).trim() })
-            }, 4000).catch(() => {});
-        }
 
         setApplyResult(null);
         showToast('success', `🎉 恭喜！已完成核销并结清 ¥${cny.toFixed(2)} 元零花钱！金元宝已同步扣减。`);
@@ -1106,6 +1152,7 @@ export const ExchangePanel = ({
                                         <button
                                             type="button"
                                             onClick={handleParentDirectVerify}
+                                            disabled={applying || (!applyResult.isOffline && !mode)}
                                             className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-sm shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"
                                         >
                                             <span>{protectedFamily?'👨‍👩‍👧 打开家长授权核销 ➔':'👨‍👩‍👧 家长当面核销 · 立即扣减结清 ➔'}</span>
@@ -1392,7 +1439,7 @@ export const ExchangePanel = ({
                                             <>
                                                 <span>申请兑换 ¥{targetCny.toFixed(2)} 元零花钱 (扣 {neededGold.toLocaleString()} 元宝) 💰</span>
                                             </>
-                                        ) : protectedFamily&&!secureLimits ? '请先确认云端兑换汇率与限额' : isZero ? (
+                                        ) : routeMessage || (isZero ? (
                                             exchangeMode === 'gold' ? '请输入要兑换的金元宝数量' : '请输入要兑换的现金金额'
                                         ) : isExceeding ? (
                                             '金元宝储蓄不足'
@@ -1400,7 +1447,7 @@ export const ExchangePanel = ({
                                             `未达起兑门槛（需 ${minGoldLimit} 元宝，约 ¥${minCny} 元）`
                                         ) : (
                                             '无法兑换'
-                                        )}
+                                        ))}
                                     </button>
                                 </div>
                             )}
