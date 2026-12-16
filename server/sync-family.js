@@ -1,5 +1,6 @@
 import {FamilyAccess,AccessError} from './family-access.js';
 import {FamilyExchange} from './family-exchange.js';
+import {handleClaims,protectClaimWrites} from './family-claims.js';
 import {pushProjection} from './push-projection.js';
 const MAX_BYTES = 8 * 1024 * 1024, PART_SIZE = 64 * 1024;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
@@ -35,7 +36,7 @@ function guardProfiles(previous, next) {
     if (before.length && !after.length) throw new SyncError(409, 'PROFILE_SAFETY', '上传的成员列表为空，已保护现有家庭数据。');
     if (before.some(p => p.name !== '测试员') && after.length === 1 && after[0].name === '测试员') throw new SyncError(409, 'PROFILE_SAFETY', '请先拉取家庭数据，默认测试员不能覆盖现有家庭。');
 }
-async function readSnapshot(store, revision) {
+export async function readSnapshot(store, revision) {
     const count = await store.get(`parts:${revision}`);
     if (count === undefined) return null;
     const keys = Array.from({ length: count }, (_, i) => `snapshot:${revision}:${i}`);
@@ -49,7 +50,7 @@ async function readSnapshot(store, revision) {
     let offset = 0; for (const part of bytes) { all.set(part, offset); offset += part.length; }
     return JSON.parse(decoder.decode(all));
 }
-async function writeSnapshot(store, revision, data) {
+export async function writeSnapshot(store, revision, data) {
     const bytes = encoder.encode(JSON.stringify(data)), count = Math.ceil(bytes.length / PART_SIZE);
     for (let start = 0; start < count; start += 32) {
         const entries = {};
@@ -58,7 +59,7 @@ async function writeSnapshot(store, revision, data) {
     }
     await store.put(`parts:${revision}`, count);
 }
-async function deleteSnapshot(store, revision) {
+export async function deleteSnapshot(store, revision) {
     const count = await store.get(`parts:${revision}`);
     if (count === undefined) return;
     const keys = Array.from({ length: count }, (_, i) => `snapshot:${revision}:${i}`); keys.push(`parts:${revision}`);
@@ -126,6 +127,7 @@ export class SyncFamily {
     async exchangeSnapshot(tx){const head=await tx.get('head');return head.exists?await readSnapshot(tx,head.revision):{};}
     async commitExchangeSnapshot(tx,data){
         const head=await tx.get('head'),revision=head.revision+1,ts=Math.max(Date.now(),head.ts+1);
+        validate(data);
         await writeSnapshot(tx,revision,{...data,_syncTs:ts});
         if(head.backupRevision!==undefined)await deleteSnapshot(tx,head.backupRevision);
         await tx.put('head',{...head,revision,ts,exists:true,backupRevision:head.revision,...await this.access.snapshotVersion(tx)});
@@ -134,6 +136,7 @@ export class SyncFamily {
         try {
             const url = new URL(request.url);
             if(url.pathname==='/services/push')return json(await pushProjection(this,request));
+            if(url.pathname==='/claims')return json(await handleClaims(this,request,url.searchParams.get('code')));
             if(url.pathname.startsWith('/exchange/'))return json(await new FamilyExchange(this).handle(request,url.searchParams.get('code')));
             const authResponse=await this.access.handle(request,url.searchParams.get('code'));
             if(authResponse)return authResponse;
@@ -174,6 +177,7 @@ export class SyncFamily {
                 if (revision !== head.revision) return json({ error: '云端已有新版本，请先合并后重试。', code: 'REVISION_CONFLICT', revision: head.revision }, 409, head.revision);
                 const previous = head.exists ? await readSnapshot(tx, head.revision) : null;
                 guardProfiles(previous, data);
+                protectClaimWrites(previous,data);
                 const accepted=await this.access.validateWrite(user,data,previous,tx);
                 const nextRevision = head.revision + 1, ts = Math.max(Date.now(), head.ts + 1);
                 await writeSnapshot(tx, nextRevision, { ...accepted, _syncTs: ts });

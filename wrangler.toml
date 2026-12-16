@@ -1,9 +1,12 @@
+# The live sync-code/KV deployment uses kv-production.wrangler.toml.
+# This config targets the same name but switches storage and authorization.
+# Use ONLY after a separately approved v2 migration and reconciliation.
 name = "daka-sync"
 main = "cloudflare-worker.js"
 compatibility_date = "2024-01-01"
 
 [vars]
-# Production migration completed: preserve the authoritative DO and device gate.
+# V2 settings after migration.
 # Emergency maintenance uses SYNC_MODE="paused", never legacy KV writes.
 SYNC_MODE = "active"
 AUTH_MODE = "enforced"

@@ -1,3 +1,4 @@
+import {belongsToChild} from './gold-claims.js';
 // Shared by the UI and atomic exchange settlement. Dates are date keys, not instants.
 const subtractDays=(key,n)=>{const d=new Date(`${key}T12:00:00Z`);if(!Number.isFinite(d.getTime()))return 'NaN-NaN-NaN';d.setUTCDate(d.getUTCDate()-n);return d.toISOString().slice(0,10);};
 export const exchangeCny=(gold,rateMicros)=>Number.isSafeInteger(gold)&&gold>=0&&Number.isSafeInteger(rateMicros)&&rateMicros>0?Number((BigInt(gold)*BigInt(rateMicros)+BigInt(5000))/BigInt(10000))/100:NaN;
@@ -22,6 +23,6 @@ export function calculateGold(checkins,history,child,buffs={},tasks={}){
         if(freq==='count'&&Object.keys(record).length>=(task.targetCount||0))total+=(task.completedReward||0);
         if((freq==='daily_must'||freq==='weekly_optional')&&task.earlyCompleted)total+=(task.completedReward||0);
     }
-    for(const [key,value]of Object.entries(history))if(key.startsWith(`${child}-`))total+=value;
+    for(const [key,value]of Object.entries(history))if(belongsToChild(key,child))total+=value;
     return Math.max(0,total);
 }

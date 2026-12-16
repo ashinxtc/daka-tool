@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import {ClaimDetails,Sheet} from '../claims/ClaimCommon.jsx';
 import { TrendingUp, XIcon, FileText, BookOpen, CheckCircle2, Lock, Sparkles, Trophy } from '../icons.jsx';
 import { getLevelInfo, getLevelsByEra } from '../../utils/levels.js';
 import { getThemeHeaderStyle } from '../../data/themes.js';
@@ -178,9 +179,12 @@ export const EvolutionPathModal = ({ show, onClose, currentXP = 0, theme }) => {
 // =========================================================================
 export const GoldHistoryModal = ({ show, onClose, transactions = [], theme }) => {
     const [filterType, setFilterType] = useState('all');
+    const [selected,setSelected] = useState(null);
+    React.useEffect(()=>{if(!show){setSelected(null);setFilterType('all');}},[show]);
 
     const groupedTransactions = useMemo(() => {
         let filtered = transactions || [];
+        if (filterType === 'claim') filtered = filtered.filter(t=>t.claim);
         if (filterType === 'income') filtered = filtered.filter(t => t.amount > 0);
         if (filterType === 'expense') filtered = filtered.filter(t => t.amount < 0);
 
@@ -202,9 +206,10 @@ export const GoldHistoryModal = ({ show, onClose, transactions = [], theme }) =>
 
     return (
         <div 
-            className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200"
+            className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200"
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
+            {selected && <Sheet title="申领详情" onClose={()=>setSelected(null)}><ClaimDetails item={selected}/></Sheet>}
             <div className={`bg-white/95 rounded-3xl w-full max-w-xl max-h-[88vh] flex flex-col shadow-[0_20px_60px_rgba(0,0,0,0.3)] border ${theme?.border || 'border-white/80'} overflow-hidden animate-in zoom-in-95 duration-200`}>
                 {/* 标头 */}
                 <div 
@@ -232,9 +237,10 @@ export const GoldHistoryModal = ({ show, onClose, transactions = [], theme }) =>
                 </div>
 
                 {/* 筛选分类 */}
-                <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-100 flex gap-2 shrink-0">
+                <div className="px-3 py-2.5 bg-gray-50 border-b border-gray-100 flex flex-wrap gap-1.5 shrink-0">
                     {[
                         { id: 'all', label: '全部明细' },
+                        { id: 'claim', label: '申领奖励' },
                         { id: 'income', label: '收入进账 (+)' },
                         { id: 'expense', label: '开销流出 (-)' }
                     ].map(f => (
@@ -295,6 +301,7 @@ export const GoldHistoryModal = ({ show, onClose, transactions = [], theme }) =>
                                         if (t.name.includes('退款')) itemIcon = '↩️';
                                         if (t.name.includes('进贡')) itemIcon = '👑';
                                         if (t.name.includes('补签')) itemIcon = '🔥';
+                                        if (t.claim) itemIcon = '📋';
 
                                         return (
                                             <div 
@@ -307,16 +314,16 @@ export const GoldHistoryModal = ({ show, onClose, transactions = [], theme }) =>
                                                     }`}>
                                                         {itemIcon}
                                                     </div>
-                                                    <div>
+                                                    <div className="min-w-0 break-all">
                                                         <div className="font-bold text-gray-900 text-sm group-hover:text-amber-600 transition-colors">
-                                                            {t.name}
+                                                            {t.claim?<button className="text-left" onClick={()=>setSelected(t.claim)}>{t.name} ›</button>:t.name}
                                                         </div>
                                                         <div className="text-[10px] text-gray-400 mt-0.5">
-                                                            {isIncome ? '金元宝入账' : '集市消费支出'}
+                                                            {t.claim? t.claim.by+'确认 · 原申请 '+t.claim.requested+' 元宝':isIncome ? '金元宝入账' : '集市消费支出'}
                                                         </div>
                                                     </div>
                                                 </div>
-                                                <div className={`font-black text-lg tracking-tight ${isIncome ? 'text-amber-600' : 'text-rose-500'}`}>
+                                                <div className={`font-black text-lg tracking-tight shrink-0 ${isIncome ? 'text-amber-600' : 'text-rose-500'}`}>
                                                     {isIncome ? '+' : ''}{t.amount} 💰
                                                 </div>
                                             </div>

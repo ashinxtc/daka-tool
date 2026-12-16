@@ -1,5 +1,6 @@
 import {verificationPageUrl} from '../../constants/api';
 import React from 'react';
+import ChildClaims from '../claims/ChildClaims';
 import QRCode from 'qrcode';
 import { EXCHANGE_WORKER_URL } from '../../constants/api.js';
 import {exchangeCny} from '../../../shared/gold-balance.js';
@@ -107,6 +108,7 @@ export const ExchangePanel = ({
     show, 
     onClose, 
     totalGold = 0, 
+    claims, refreshClaims, openLedger, pet,
     activeChild, 
     syncCode, 
     showToast = (typeof window !== "undefined" && window.showToast) || ((t, m) => alert(m)), 
@@ -1022,14 +1024,14 @@ export const ExchangePanel = ({
                         <div>
                             <div className="flex items-center gap-2">
                                 <h2 className="text-lg sm:text-xl font-black tracking-wide drop-shadow-sm">
-                                    金元宝钱庄 · 零花钱兑换
+                                    {exchangeTab==='claims'?'金元宝钱庄':'金元宝钱庄 · 零花钱兑换'}
                                 </h2>
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20 border border-white/30 text-white">
                                     {activeChild || '学子'}
                                 </span>
                             </div>
                             <p className="text-white/90 text-xs mt-0.5">
-                                {protectedFamily?'浮动汇率 · 服务器报价 · 订单金额锁定':'财商启蒙 · 真实世界汇率与物价联动实践'}
+                                {exchangeTab==='claims'?'记录额外收获 · 家长确认后自动到账':protectedFamily?'浮动汇率 · 服务器报价 · 订单金额锁定':'财商启蒙 · 真实世界汇率与物价联动实践'}
                             </p>
                         </div>
                     </div>
@@ -1043,13 +1045,13 @@ export const ExchangePanel = ({
                 </div>
 
                 {/* 2. 分段 Tab 导航 */}
-                <div className="px-5 pt-3 pb-2.5 bg-gray-50/90 border-b border-gray-200/80 shrink-0">
+                <div className="px-2 sm:px-5 pt-3 pb-2.5 bg-gray-50/90 border-b border-gray-200/80 shrink-0">
                     <div className="bg-gray-200/70 p-1 rounded-2xl flex relative">
                         <div 
                             className="absolute top-1 bottom-1 rounded-xl bg-white shadow-sm transition-all duration-300"
                             style={{
-                                width: 'calc(50% - 4px)',
-                                left: exchangeTab === 'exchange' ? '4px' : 'calc(50%)',
+                                width: 'calc((100% - 8px) / 3)',
+                                left: exchangeTab === 'exchange' ? '4px' : exchangeTab === 'claims' ? 'calc((100% + 4px) / 3)' : 'calc((200% - 4px) / 3)',
                             }}
                         />
                         <button 
@@ -1059,7 +1061,11 @@ export const ExchangePanel = ({
                                 exchangeTab === 'exchange' ? 'text-amber-800' : 'text-gray-500 hover:text-gray-800'
                             }`}
                         >
-                            <span>💰 零花钱兑换处</span>
+                            <span><span className="hidden sm:inline">💰 </span>零花钱兑换处</span>
+                        </button>
+                        <button type="button" onClick={()=>setExchangeTab('claims')} aria-pressed={exchangeTab==='claims'}
+                            className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-xl relative z-10 transition-colors ${exchangeTab==='claims'?'text-amber-800':'text-gray-500 hover:text-gray-800'}`}>
+                            <span className="hidden sm:inline" aria-hidden="true">📋 </span>金元宝申领
                         </button>
                         <button 
                             type="button"
@@ -1068,14 +1074,15 @@ export const ExchangePanel = ({
                                 exchangeTab === 'learn' ? 'text-amber-800' : 'text-gray-500 hover:text-gray-800'
                             }`}
                         >
-                            <span>📈 汇率走势与科普</span>
+                            <span><span className="hidden sm:inline">📈 </span>汇率走势与科普</span>
                         </button>
                     </div>
                 </div>
 
                 {/* 3. 滚动主体区域 */}
-                <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-gradient-to-b from-gray-50/50 to-white space-y-4">
-                    {exchangeTab === 'exchange' ? (
+                <div key={exchangeTab} className="flex-1 overflow-y-auto p-4 sm:p-5 bg-gradient-to-b from-gray-50/50 to-white space-y-4">
+                    {exchangeTab==='claims' ? (claims ? <ChildClaims child={activeChild} code={syncCode} state={claims} totalGold={totalGold}
+                        pet={pet} refresh={refreshClaims} openLedger={openLedger}/> : <p role="alert">申领记录读取失败，请先刷新同步。</p>) : exchangeTab === 'exchange' ? (
                         <>
                             {/* 资产简报卡片 */}
                             <div className="bg-gradient-to-r from-amber-50 via-yellow-50/70 to-orange-50 rounded-2xl p-4 border border-amber-200 shadow-xs flex items-center justify-between">

@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import ReactDOM from 'react-dom/client';
+import ParentClaims from './components/claims/ParentClaims';
+import {CLAIMS_KEY,belongsToChild} from '../shared/gold-claims';
 import './index.css';
 import { updateSyncKeys, appendParentAction } from './utils/syncCoordinator';
 import { readSyncVersion, syncMetadata, SyncRequestError, newSyncOperationId } from './utils/syncTransport';
@@ -110,7 +112,7 @@ const calculateTotalGold = (cCheckins = {}, cWheelHistory = {}, child = '', cBuf
     });
 
     Object.keys(cWheelHistory).forEach(key => {
-        if (key.startsWith(`${child}-`)) {
+        if (belongsToChild(key,child)) {
             total += (typeof cWheelHistory[key] === 'number' ? cWheelHistory[key] : 0);
         }
     });
@@ -146,7 +148,7 @@ const calculateTotalXP = (child = '', cCheckins = {}, cTasks = {}, cWheelHistory
     });
     Object.keys(cWheelHistory).forEach(key => {
         // 排除转盘惩罚和商店消费，只计算正向收益转化为经验
-        if (key.startsWith(`${child}-`) && !key.includes('EVIL') && !key.includes('SHOP') && (cWheelHistory[key] > 0)) { 
+        if (belongsToChild(key,child) && !key.includes('EVIL') && !key.includes('SHOP') && (cWheelHistory[key] > 0)) {
             earnedGold += cWheelHistory[key];
         }
     });
@@ -1317,6 +1319,8 @@ export const ParentApp = () => {
                 </div>}
 
                 {/* 核心状态总览卡 */}
+                {cloudData && <ParentClaims key={syncCode} code={syncCode} raw={cloudData[CLAIMS_KEY]} profiles={profiles}
+                    deviceId={deviceId} refresh={()=>loadCloudData(syncCode,true)}/>}
                 <section className="bg-gradient-to-br from-indigo-950/80 via-slate-900 to-slate-900 border border-indigo-500/30 rounded-3xl p-5 shadow-lg relative overflow-hidden">
                     <div className="absolute top-0 right-0 w-36 h-36 bg-amber-500/10 rounded-full blur-2xl pointer-events-none" />
 

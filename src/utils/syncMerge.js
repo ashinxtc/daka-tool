@@ -1,5 +1,6 @@
 import {isSecretKey} from '../../shared/access-policy.js';
 import {pinExchangeHistory} from '../../shared/gold-balance.js';
+import {CLAIMS_KEY,pinClaimHistory} from '../../shared/gold-claims.js';
 // Baselines belong to the snapshot actually read; wall clocks never pick a winner.
 export const protectedSnapshot = snapshot => {
     try{return JSON.parse(snapshot?.app_authorized_parents_v1||'null')?.securityVersion===1;}catch{return false;}
@@ -56,11 +57,21 @@ export function mergeSyncSnapshots(base, local, remote, { resolve = {}, mergeKey
     const data = {};
     for (const key of new Set([...Object.keys(base || {}), ...Object.keys(local || {}), ...Object.keys(remote || {})])) {
         if (!key.startsWith('app_') || localKeys.has(key)) continue;
+        if(key===CLAIMS_KEY){
+            if(key in remote)data[key]=remote[key];
+            continue;
+        }
         if(protectedRemote&&isSecretKey(key))continue;
         if(protectedRemote&&key==='app_authorized_parents_v1'){data[key]=remote[key];continue;}
         let b = own(base || {}, key), l = own(local || {}, key);const r = own(remote || {}, key);
-        if(protectedRemote&&key==='app_wheel_history'){
-            const cloud=decode(r),pin=raw=>{const value=decode(raw);return (value===missing||object(value))&&(cloud===missing||object(cloud))?JSON.stringify(pinExchangeHistory(value===missing?{}:value,cloud===missing?{}:cloud)):raw;};
+        if(key==='app_wheel_history' && (protectedRemote || [base,local,remote].some(snapshot=>snapshot?.[CLAIMS_KEY]))){
+            const cloud=decode(r), pin=raw=>{
+                const value=decode(raw);
+                if ((value!==missing && !object(value)) || (cloud!==missing && !object(cloud))) return raw;
+                const source=cloud===missing?{}:cloud;
+                const pinned=pinClaimHistory(value===missing?{}:value,source);
+                return JSON.stringify(protectedRemote?pinExchangeHistory(pinned,source):pinned);
+            };
             b=pin(b);l=pin(l);
         }
         let v;

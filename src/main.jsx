@@ -17,6 +17,7 @@ import {syncFetch,deviceAccess,securityUrl} from './utils/deviceAccess';
 import {pushRequest} from './utils/pushTransport';
 import {stripSecrets} from '../shared/access-policy';
 import {calculateGold,pinExchangeHistory} from '../shared/gold-balance';
+import {CLAIMS_KEY,belongsToChild,claimKey,isClaimKey,omitClaimMembers,pinClaimHistory,readClaims} from '../shared/gold-claims';
 import { ExchangePanel } from './components/modals/ExchangePanel';
 
 import { StatsModal } from './components/stats/StatsModal';
@@ -690,6 +691,10 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
             const [wheelConfig, setWheelConfig] = useStickyState(DEFAULT_WHEEL_CONFIG, 'app_wheel_config');
             const [wheelSettings, setWheelSettings] = useStickyState(DEFAULT_WHEEL_SETTINGS, 'app_wheel_settings');
             const [wheelHistory, setWheelHistory] = useStickyState({}, 'app_wheel_history');
+            const [claimData,setClaimData] = useStickyState(null, CLAIMS_KEY);
+            const goldClaims=useMemo(()=>{
+                try { return readClaims(claimData); } catch { return null; }
+            },[claimData]);
             const [xpHistory, setXpHistory] = useStickyState({}, 'app_xp_history');
             const [globalDates, setGlobalDates] = useStickyState({ start: DEFAULT_START_DATE, end: DEFAULT_END_DATE }, 'app_global_dates');
             const [profiles, setProfiles] = useStickyState(DEFAULT_PROFILES, 'app_profiles_v1');
@@ -867,7 +872,7 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
                 });
                 Object.keys(wheelHistory).forEach(key => {
                     // 排除邪恶转盘和商店消费，只计算正向收益转化为经验
-                    if (key.startsWith(`${child}-`) && !key.includes('EVIL') && !key.includes('SHOP') && (wheelHistory[key] > 0)) { 
+                    if (belongsToChild(key,child) && !key.includes('EVIL') && !key.includes('SHOP') && (wheelHistory[key] > 0)) {
                         earnedGold += wheelHistory[key];
                     }
                 });
@@ -1367,6 +1372,10 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
 
             // 彻底清理某成员在本地所有子系统中的数据，防止孤儿数据与被自愈复活
             const purgeChildAllData = (childName, childId) => {
+                if (goldClaims && claimData) {
+                    const keep=omitClaimMembers(goldClaims,new Set([childName]));
+                    if(keep!==goldClaims)setClaimData(keep);
+                }
                 const keysToRemove = [childName, childId].filter(Boolean);
                 const purgeObj = (obj) => {
                     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
@@ -1430,7 +1439,8 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
                         let modified = false;
                         const next = { ...prev };
                         Object.keys(next).forEach(k => {
-                            if (keysToRemove.some(name => k.startsWith(`${name}-`) || k.startsWith(`${name}_`) || k.includes(name))) {
+                            if (isClaimKey(k) ? belongsToChild(k,childName) :
+                                keysToRemove.some(name => k.startsWith(`${name}-`) || k.startsWith(`${name}_`) || k.includes(name))) {
                                 delete next[k];
                                 modified = true;
                             }
@@ -2658,8 +2668,15 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     }
                 });
 
+                const claimIndex = new Map(goldClaims?.records.filter(r=>r.status==='paid').map(r=>[claimKey(r),r])||[]);
                 Object.entries(wheelHistory).forEach(([key, value]) => {
-                    if (!key.startsWith(deferredActiveChild)) return;
+                    if (!belongsToChild(key,deferredActiveChild)) return;
+                    if (isClaimKey(key)) {
+                        const claim=claimIndex.get(key);
+                        if (claim) list.push({id:key,date:tsToLocalDateKey(claim.processed),name:'申领奖励 · '+claim.project,
+                            amount:value,type:'income',claim});
+                        return;
+                    }
                     let date, name, type;
                     if (key.includes('-ESCROW_FROZEN-') || key.includes('-ESCROW_REDEEM-')) {
                         const refund = key.includes('-ESCROW_REDEEM-');
@@ -2937,7 +2954,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 // 过滤无效日期并按日期排序
                 const validList = list.filter(t => t.date && t.date.match(/\d{4}-\d{2}-\d{2}/));
                 return validList.sort((a, b) => new Date(b.date) - new Date(a.date));
-            }, [tasks, checkins, wheelHistory, deferredActiveChild, activeBuffs, adventureRealms, escrowPenalties]);
+            }, [tasks, checkins, wheelHistory, deferredActiveChild, activeBuffs, adventureRealms, escrowPenalties,goldClaims]);
 
             // --- 经验值明细列表 (新) ---
             const xpTransactions = useMemo(() => {
@@ -5429,6 +5446,10 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 Object.entries(cloudData).forEach(([key, cloudVal]) => {
                     if (key === '_syncTs' || key === '_keyVersions' || key === 'app_deleted_profiles_v1' || key === 'app_deleted_checkins_v1') return;
                     const localVal = (key in localSnapshot) ? localSnapshot[key] : null;
+                    if (key === CLAIMS_KEY) {
+                        if (localVal !== cloudVal) writes[key]=cloudVal;
+                        return;
+                    }
 
                     // 1. 追加型字典：语义并集合并，双向无损
                     const mergeResult = tryMergeSyncKey(key, localVal, cloudVal);
@@ -5479,7 +5500,9 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 const mergedValue = key => JSON.parse(writes[key] ?? localSnapshot[key] ?? storage.getItem(key) ?? '{}');
                 const receipts = mergedValue(RECEIPTS_KEY), escrows = mergedValue(ESCROWS_KEY);
                 const projected = projectAccounting(mergedValue('app_wheel_history'), receipts, escrows);
-                const projectedHistory=protectedSnapshot(cloudData)?pinExchangeHistory(projected,JSON.parse(cloudData.app_wheel_history||'{}')):projected;
+                const remoteHistory=JSON.parse(cloudData.app_wheel_history||'{}');
+                const pinned=cloudData[CLAIMS_KEY]||localSnapshot[CLAIMS_KEY]?pinClaimHistory(projected,remoteHistory):projected;
+                const projectedHistory=protectedSnapshot(cloudData)?pinExchangeHistory(pinned,remoteHistory):pinned;
                 const projectedStats = reconcileDeductionStats(mergedValue('app_stats_v1'), receipts);
                 for (const [key, value] of [['app_wheel_history', projectedHistory], ['app_stats_v1', projectedStats]]) {
                     if (JSON.stringify(value) !== JSON.stringify(mergedValue(key))) {
@@ -5494,7 +5517,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
             const applySyncMerge = (result) => {
                 let written = 0;
                 if (Object.keys(result.writes).length) {
-                    const financialKeys = new Set(['app_wheel_history', RECEIPTS_KEY, ESCROWS_KEY, 'app_stats_v1', 'app_parent_actions_v1', 'app_authorized_parents_v1', 'app_pending_evil_penalties_v2', 'app_evil_penalty_log_v1']);
+                    const financialKeys = new Set(['app_wheel_history', CLAIMS_KEY, RECEIPTS_KEY, ESCROWS_KEY, 'app_stats_v1', 'app_parent_actions_v1', 'app_authorized_parents_v1', 'app_pending_evil_penalties_v2', 'app_evil_penalty_log_v1']);
                     const financial = Object.fromEntries(Object.entries(result.writes).filter(([key]) => financialKeys.has(key)));
                     if (Object.keys(financial).length) commitDurable(financial);
                     for (const [key, value] of Object.entries(result.writes)) if (!financialKeys.has(key)) storage.setItem(key, value);
@@ -11425,7 +11448,12 @@ ${context}
 
                   {/* 金元宝兑换面板 */}
                   <ExchangePanel
-                      key={activeChild}
+                      key={JSON.stringify([syncCode,activeChild])}
+                      claims={goldClaims}
+                      refreshClaims={syncFromCloud}
+                      openLedger={()=>setShowGoldHistory(true)}
+                      pet={activePet[activeChild] && <PetImage petId={activePet[activeChild]} className="w-12 h-12 object-contain"
+                          src={`pet_animations/${activePet[activeChild]}/${activePet[activeChild]}-thumb.png`}/>}
                       show={showExchange}
                       onClose={() => setShowExchange(false)}
                       totalGold={totalGold}

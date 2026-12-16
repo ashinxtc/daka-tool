@@ -1,0 +1,93 @@
+.gold-claims {
+  --gc-base:#fff;--gc-ink:#1e293b;--gc-sub:#64748b;--gc-line:#dce4ee;--gc-box:#f8fafc;
+  --gc-action:linear-gradient(110deg,#fb9208,#ea680a);--gc-cta:white;--gc-error:#be123c;
+  color:var(--gc-ink);font-size:14px;line-height:1.55;text-align:left;overflow-wrap:anywhere;
+}
+.gold-claims.gc-dark {
+  --gc-base:#10192e;--gc-ink:#f5f7ff;--gc-sub:#b1bfd6;--gc-line:#344460;--gc-box:#202d47;
+  --gc-action:linear-gradient(110deg,#ffae20,#ffd148);--gc-cta:#251d12;--gc-error:#fda4af;color-scheme:dark;
+}
+.gold-claims button{cursor:pointer;font-weight:700;touch-action:manipulation}
+.gold-claims button:disabled{opacity:.55;cursor:default}
+.gold-claims h3{font-size:16px;font-weight:800;min-width:0}
+.gold-claims small{display:block;color:var(--gc-sub);font-size:12px}
+.gold-claims .gc-bar,.gold-claims .gc-row,.gc-balance,.gc-fields,.gc-amount,.gc-actions,.gc-chips,.gc-switch{display:flex;gap:10px;align-items:center}
+.gold-claims .gc-bar{justify-content:space-between;margin:15px 0 8px}
+.gold-claims .gc-link{font-size:13px;color:var(--gc-sub);min-height:30px;flex:none}
+.gc-balance{background:linear-gradient(110deg,#fff3cb,#fff8e8);border:1px solid #fdd48c;padding:11px 14px;border-radius:17px;gap:12px;color:#a74b03}
+.gc-balance b{font-size:24px;font-weight:900}
+.gc-balance small{color:#9a4a08;font-weight:600}
+.gc-balance button{background:#fff9;border:1px solid #ffce88;font-size:13px;border-radius:11px;padding:7px 10px}
+.gc-chips{flex-wrap:wrap;gap:7px}
+.gc-chips button,.gold-claims .gc-outline{display:flex;align-items:center;justify-content:center;max-width:100%;gap:7px;background:var(--gc-box);border:1px solid var(--gc-line);border-radius:10px;font-size:13px;padding:7px 10px}
+.gc-chips button[aria-pressed=true],.gc-chips button:hover{background:#fff6e1;border-color:#f8ae43;color:#a74903}
+.gc-chips b{color:#aa4b04}
+.gold-claims label{display:block;font-weight:700;font-size:13px;margin-top:13px;min-width:0}
+.gold-claims input:not([type=checkbox]),.gold-claims textarea,.gc-inbox select{width:100%;border-radius:11px;border:1px solid var(--gc-line);background:var(--gc-base);color:inherit;padding:9px 10px;font-size:15px;margin-top:5px;display:block;min-width:0;outline-offset:2px;outline-color:#f99d28;font-weight:500}
+.gold-claims input:not([type=checkbox]){height:42px}
+.gold-claims input[type=date]{font-size:13px;appearance:none}
+.gc-fields label:first-child,.gc-amount input{flex:1}
+.gc-fields label:last-child{width:36%;min-width:136px}
+.gc-amount .gc-chips{flex:1.3;flex-wrap:nowrap;margin-top:5px}
+.gc-amount .gc-chips button{flex:1;padding:8px 4px;min-height:40px}
+.gc-amount input:not([type=checkbox]){font-size:19px;color:#ae4a05;font-weight:800}
+.gold-claims .gc-save{display:flex;align-items:center;gap:8px;margin:12px 0;color:var(--gc-sub);cursor:pointer}
+.gc-save input{accent-color:#ec750c;width:17px;height:17px}
+.gold-claims .gc-primary,.gold-claims .gc-outline{width:100%;padding:11px 12px;border-radius:13px;font-weight:800;font-size:15px;min-height:46px}
+.gold-claims .gc-primary,.gc-inbox .gc-actions button:last-child,.gc-switch [aria-pressed=true]{background:var(--gc-action);color:var(--gc-cta)}
+.gold-claims .gc-primary:hover{filter:brightness(1.06)}
+.gold-claims .gc-history{border-top:1px solid var(--gc-line);padding-top:14px;margin-top:20px}
+.gold-claims .gc-row{width:100%;text-align:left;padding:13px 0;font-size:14px}
+.gc-row+.gc-row{border-top:1px solid var(--gc-line)}
+.gc-status,.gc-badge{display:inline-flex;flex:none;font-weight:700;font-size:12px;padding:3px 7px;border-radius:9px;background:var(--gc-box)}
+.gc-status.pending,.gc-badge{background:#fff4d5;color:#974908}
+.gc-status.paid,.gc-note.paid{background:#e3f8ed;color:#087357}
+.gc-status.denied,.gc-note.denied{background:#ffebeb;color:#a83149}
+.gc-income{color:#008667}
+.gc-dark .gc-income{color:#69e7bd}
+.gc-note,.gc-error{font-size:13px;font-weight:650;margin:12px 0;padding:11px 12px;border-radius:12px}
+.gc-note{background:#fff4d9;color:#944405}
+.gc-note p{white-space:pre-wrap}
+.gc-error{background:#f4355314;color:var(--gc-error)}
+.gc-empty{text-align:center;padding:24px 6px;color:var(--gc-sub)}
+.gc-inbox{padding:11px 15px;background:var(--gc-base);border-radius:19px;border:1px solid var(--gc-line)}
+.gc-inbox>.gc-bar:first-child{margin:0;min-height:32px;font-size:15px}
+.gc-inbox select{width:auto;max-width:60%;font-size:13px;background:var(--gc-box);margin:0;padding:7px}
+.gc-switch{background:#070f20;padding:4px;gap:4px;border-radius:14px;border:1px solid var(--gc-line);margin:12px 0}
+.gc-switch button{flex:1;color:var(--gc-sub);min-height:36px;border-radius:10px}
+.gc-request{padding:15px 16px;background:linear-gradient(135deg,#1a2540,#141f36);border:1px solid var(--gc-line);border-radius:18px;margin:12px 0}
+.gc-request strong{color:#ffd675;font-size:18px;white-space:nowrap}
+.gc-request p{padding:10px;background:#0c152888;border-radius:10px;font-size:13px;white-space:pre-wrap;color:#d9e6f9;margin-top:11px}
+.gc-request .gc-bar:first-child{margin-top:0}
+.gc-actions{gap:8px;margin-top:15px}
+.gc-actions button{flex:1;min-height:41px;font-size:13px;border-radius:11px;background:#2b3955;color:#edf1ff}
+.gc-actions button:first-child{flex:.8;background:#382337;color:#ffb2be}
+.gc-dark .gc-note,.gc-dark .gc-status.paid{background:#143934;color:#94f2d1}
+.gc-dark .gc-status.denied{background:#422439;color:#ffc6d1}
+.gc-dark .gc-warning{color:#ffda82;margin-top:7px}
+.gold-claims.gc-sheet{border:1px solid var(--gc-line);border-radius:20px;width:min(480px,calc(100vw - 24px));margin:auto;max-height:88vh;max-height:88dvh;padding:0;background:var(--gc-base);box-shadow:0 20px 80px #02061745;overscroll-behavior:contain}
+.gc-sheet::backdrop{background:#030a1e88}
+.gold-claims.gc-sheet header{margin:0;padding:12px 17px;border-bottom:1px solid var(--gc-line);position:sticky;top:0;background:var(--gc-base)}
+.gc-sheet header button{width:34px;height:34px;background:var(--gc-box);border-radius:50%}
+.gc-body{padding:16px 18px 18px}
+.gc-body .gc-outline,.gc-body .gc-primary,.gc-body .gc-chips{margin-top:16px}
+.gc-body dl{display:grid;grid-template-columns:auto 1fr;gap:14px;margin:18px 0}
+.gc-body dt{color:var(--gc-sub)}
+.gc-body dd{font-weight:650;text-align:right;white-space:pre-wrap}
+@media(max-width:510px){
+  .gold-claims input:not([type=checkbox]):not([type=date]),.gold-claims textarea{font-size:16px}
+  .gc-chips{gap:5px}
+  .gc-chips button{padding:7px 6px;font-size:12px}
+  .gc-fields,.gc-amount,.gc-balance,.gc-actions,.gold-claims .gc-row{gap:6px}
+  .gc-balance{padding:9px}
+  .gc-balance b{font-size:21px}
+  .gc-balance button{padding:7px;font-size:12px}
+  .gc-request{padding:12px}
+  .gc-inbox{padding:10px}
+  .gc-actions button{font-size:12px}
+}
+@media(max-width:375px){
+  .gc-fields,.gc-amount{display:block}
+  .gc-fields label:last-child{width:100%}
+  .gc-balance b span{display:none}
+}
