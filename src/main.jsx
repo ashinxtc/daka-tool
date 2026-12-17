@@ -90,7 +90,9 @@ import { OracleCarveModal } from './components/oracle/OracleCarveModal';
 import { ReadingFloatingButton } from './components/reading/ReadingFloatingButton';
 import { ReadingCheckinModal } from './components/reading/ReadingCheckinModal';
 import { ReadingPavilionModal } from './components/reading/ReadingPavilionModal';
-import { ReadingTransitionModal } from './components/reading/ReadingTransitionModal';
+import TaskEditor from './components/modals/TaskEditor';
+import { bookTitle, readingId, grandKey, isActiveReading, isReadToday, readingMeter, readingAward, readingRevision, needsArchiveReview, progressChange, changeReadingTask, finishEntry, pausedEntry, resumeReading } from '../shared/reading.js';
+import { mergeReadingTaskItem, mergeBookLists, mergeReadingHistoryList, mergeReadingShelvedList } from './utils/readingSync';
 import { HabitFloatingButton, HabitPavilionModal, PRESET_HABITS } from './components/habits';
 import { ParentGiftModal } from './components/modals/ParentGiftModal';
 import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
@@ -603,7 +605,14 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
             // --- 天工书阁与阅读伴读任务状态 ---
             const [readingHistory, setReadingHistory] = useStickyState({}, 'app_reading_history_v1');
             const [shelvedBooks, setShelvedBooks] = useStickyState({}, 'app_reading_shelved_v1');
-            const [readingTransitionModal, setReadingTransitionModal] = useState({ show: false, data: null });
+            const [addingBookFor, setAddingBookFor] = useState(null);
+            const [readingNotice, setReadingNotice] = useState(null);
+            useEffect(() => {
+                if (!readingNotice) return;
+                const timer = setTimeout(() => setReadingNotice(null), 8000);
+                return () => clearTimeout(timer);
+            }, [readingNotice]);
+            const [pavilionTab, setPavilionTab] = useState('current');
             const [showReadingPavilion, setShowReadingPavilion] = useState(false);
             const [showReadingQuickCheckin, setShowReadingQuickCheckin] = useState(false);
             const [readingTaskForCheckin, setReadingTaskForCheckin] = useState(null);
@@ -641,6 +650,7 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
 			const [exemptedDays, setExemptedDays] = useStickyState({}, 'app_exempted_days_v1');
 			// --- 【新增】核心逻辑：动态计算进行中和已达成的任务 ---
 			// 每日必做/每周选做不按目标次数判定完结，始终归为进行中，由周结算发放奖励
+            const readingToday = getLocalDateKey(0);
 			const { ongoingTasks, completedTasks } = useMemo(() => {
 				const all = tasks[deferredActiveChild] || [];
 				const ongoing = [];
@@ -648,7 +658,11 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
 				all.forEach(task => {
 					const freq = task.frequencyType || 'count';
 					const isReading = !!task.readingConfig?.isReading || freq === 'reading';
-					if (freq === 'daily_must' || freq === 'weekly_optional' || isReading) {
+                    if (isReading) {
+                        if (isActiveReading(task, readingToday)) ongoing.push(task);
+                        return;
+                    }
+                    if (freq === 'daily_must' || freq === 'weekly_optional') {
 						if (task.earlyCompleted) { completed.push(task); } else { ongoing.push(task); }
 						return;
 					}
@@ -662,13 +676,19 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
 					}
 				});
 				return { ongoingTasks: ongoing, completedTasks: completed };
-			}, [tasks, deferredActiveChild, checkins]);
+            }, [tasks, deferredActiveChild, checkins, readingToday]);
 
             // 伴读书阁：筛选当前孩子的在读任务
             const activeReadingTasks = useMemo(() => {
-                const childTasks = tasks[deferredActiveChild] || [];
-                return childTasks.filter(t => (t.readingConfig?.isReading || t.frequencyType === 'reading') && !t.earlyCompleted);
-            }, [tasks, deferredActiveChild]);
+                return (tasks[activeChild] || []).filter(t => isActiveReading(t, readingToday));
+            }, [tasks, activeChild, readingToday]);
+            const visiblePausedBooks = useMemo(() => {
+                const list = tasks[activeChild] || [];
+                return { [activeChild]: (shelvedBooks[activeChild] || []).filter(entry =>
+                    !list.some(t => t.readingConfig?.resumedFrom === entry.id ||
+                        (entry.readingId && t.readingConfig?.readingId === entry.readingId &&
+                         (t.readingConfig.status !== 'paused' || t.updatedAt !== entry.updatedAt)))) };
+            }, [tasks, shelvedBooks, activeChild]);
 
             // 元气生活坊：筛选当前孩子的生活习惯规范任务
             const activeHabitTasks = useMemo(() => {
@@ -731,6 +751,11 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
             }, [profiles, activeChild, isTestMode]);
 
             useEffect(() => {
+                setShowReadingQuickCheckin(false);
+                setReadingTaskForCheckin(null);
+                setAddingBookFor(null);
+                setShowReadingPavilion(false);
+                setReadingNotice(null);
                 if (activeChild) {
                     storage.setItem('app_active_child', activeChild);
                 }
@@ -1698,6 +1723,7 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
                     if (sortBy === 'progress') {
                         const getProgress = (t) => {
                              const freq = t.frequencyType || 'count';
+                             if (freq === 'reading' || t.readingConfig?.isReading) return readingMeter(t.readingConfig, checkins[deferredActiveChild]?.[t.id], readingToday).pct / 100;
                              if (freq === 'daily_must' || freq === 'weekly_optional') return 0;
                              const record = checkins[deferredActiveChild]?.[t.id] || {};
                              const count = Object.keys(record).length;
@@ -1708,7 +1734,7 @@ import { ParentDeductionModal } from './components/modals/ParentDeductionModal';
                     }
                     return 0;
                 });
-            }, [tasks, deferredActiveChild, sortBy, checkins]);
+            }, [ongoingTasks, deferredActiveChild, sortBy, checkins, readingToday]);
 
             // --- 辅助函数：计算总资产 (独立于 state 用于成就检查) ---
             const calculateTotalGold = (cCheckins, cWheelHistory, child, cBuffs, cTasks) => calculateGold(cCheckins,cWheelHistory,child,cBuffs,cTasks||tasks);
@@ -2646,7 +2672,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                         // 检查该日期是否在投资卡生效期内
 						// 【新增】如果历史账单里有记录，说明已经固化了，这里不生成动态记录，防止重复
                         const historyKey = `${deferredActiveChild}-TASK-${task.id}-${date}`;
-						if (wheelHistory[historyKey]) return;
+                        if (historyKey in wheelHistory) return;
 						
                         let multiplier = 1;
                         // 【修改】与 calculateTotalGold 一致：缺 investStart 时用过期日-30天 推算，兼容旧存档
@@ -2659,7 +2685,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     });
                     // 每日必做/每周选做的完成奖励在周学习工资中体现，不在此处生成完赛奖励记录
                     const freq = task.frequencyType || 'count';
-                    if (freq === 'count') {
+                    if (freq === 'count' && !task.readingConfig?.isReading) {
                         const completedDates = Object.keys(taskRecord).sort();
                         if (completedDates.length >= (task.targetCount || 0)) {
                              const completionDate = completedDates[(task.targetCount || 1) - 1];
@@ -2836,7 +2862,13 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                             name = '周学习工资';
                         }
                         type = 'income';
-					// 【新增】解析打卡固化记录，让明细显示正确的名字
+                    } else if (key.startsWith(deferredActiveChild + '-READING_GRAND-')) {
+                        const book = (readingHistory[deferredActiveChild] || []).find(b => b.readingId && grandKey(deferredActiveChild,b.readingId) === key);
+                        const task = childTasks.find(t => t.readingConfig && grandKey(deferredActiveChild,readingId(t)) === key);
+                        const ts = extractTimestamp(key);
+                        date = book?.completedDate || task?.readingConfig?.completedDate || (isNaN(ts) ? '' : tsToLocalDateKey(ts));
+                        name = '完读奖励' + (book || task ? '《' + (book?.bookTitle || bookTitle(task)) + '》' : '');
+                        type = 'income';
                     } else if (key.includes('TASK')) {
                          // key格式: Child-TASK-TaskId-YYYY-MM-DD 或 Child-TASK-TaskId-YYYY-MM-DD_timestamp
 
@@ -2954,7 +2986,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 // 过滤无效日期并按日期排序
                 const validList = list.filter(t => t.date && t.date.match(/\d{4}-\d{2}-\d{2}/));
                 return validList.sort((a, b) => new Date(b.date) - new Date(a.date));
-            }, [tasks, checkins, wheelHistory, deferredActiveChild, activeBuffs, adventureRealms, escrowPenalties,goldClaims]);
+            }, [tasks, checkins, wheelHistory, deferredActiveChild, activeBuffs, adventureRealms, escrowPenalties, goldClaims, readingHistory]);
 
             // --- 经验值明细列表 (新) ---
             const xpTransactions = useMemo(() => {
@@ -3928,29 +3960,6 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 }
             };
 
-            const recordDeletedReadingBook = (child, bookIdOrTitle) => {
-                if (!child || !bookIdOrTitle) return;
-                try {
-                    const tombstones = getDeletedReadingBookTombstones();
-                    if (!tombstones[child]) tombstones[child] = {};
-                    tombstones[child][String(bookIdOrTitle)] = Date.now();
-                    storage.setItem('app_deleted_reading_books_v1', JSON.stringify(tombstones));
-                    storage.markKeyVersion('app_deleted_reading_books_v1');
-                } catch (e) {}
-            };
-
-            const removeDeletedReadingBookTombstone = (child, bookIdOrTitle) => {
-                if (!child || !bookIdOrTitle) return;
-                try {
-                    const tombstones = getDeletedReadingBookTombstones();
-                    if (tombstones[child] && tombstones[child][String(bookIdOrTitle)]) {
-                        delete tombstones[child][String(bookIdOrTitle)];
-                        storage.setItem('app_deleted_reading_books_v1', JSON.stringify(tombstones));
-                        storage.markKeyVersion('app_deleted_reading_books_v1');
-                    }
-                } catch (e) {}
-            };
-
             // 读取已删除打卡墓碑集合 { child: { [`${taskId}::${date}`]: timestamp } }
             const getDeletedCheckinTombstones = () => {
                 try {
@@ -4187,9 +4196,9 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                         return;
                     }
                     if (!(k in merged)) { merged[k] = localObj[k]; cloudChanged = true; }
-                    else if (merged[k] !== localObj[k]) { merged[k] = localObj[k]; cloudChanged = true; }
+                    else if (merged[k] !== localObj[k] && !k.includes('-READING_GRAND-book_')) { merged[k] = localObj[k]; cloudChanged = true; }
                 });
-                localChanged = Object.keys(merged).some(k => !(k in localObj));
+                localChanged = Object.keys(merged).some(k => !(k in localObj) || (k.includes('-READING_GRAND-book_') && merged[k] !== localObj[k]));
                 return { merged, localChanged, cloudChanged };
             };
 
@@ -4211,6 +4220,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                         return;
                     }
                     const childCheckinTombstones = (deletedCheckinTombstones && deletedCheckinTombstones[child]) || {};
+                    const durationTasks = new Set((tasks[child] || []).filter(t => t.readingConfig?.mode === 'duration' && t.readingConfig?.isReading).map(t => String(t.id)));
                     const lChild = localObj[child] || {}, cChild = cloudObj[child] || {};
                     merged[child] = {};
                     const taskIds = new Set([...Object.keys(lChild), ...Object.keys(cChild)]);
@@ -4265,6 +4275,10 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                                 }
                                 if (arr.length !== lv.length) localChanged = true;
                                 if (arr.length !== cv.length) cloudChanged = true;
+                            } else if (durationTasks.has(tid) && typeof lv === 'number' && typeof cv === 'number') {
+                                merged[child][tid][d] = Math.max(lv, cv);
+                                if (cv > lv) localChanged = true;
+                                if (lv > cv) cloudChanged = true;
                             } else {
                                 merged[child][tid][d] = lv; // 双方都有：保留本地
                                 if (JSON.stringify(lv) !== JSON.stringify(cv)) cloudChanged = true;
@@ -4665,60 +4679,10 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                             const ltTime = lt.updatedAt || lt.readingConfig?.updatedAt || 0;
                             const ctTime = existing.updatedAt || existing.readingConfig?.updatedAt || 0;
 
-                            let mergedItem;
-                            if (ctTime > ltTime) {
-                                // 云端修改时间更新，以云端任务为基准
-                                mergedItem = { ...lt, ...existing };
-                            } else if (ltTime > ctTime) {
-                                // 本地修改时间更新，以本地任务为基准
-                                mergedItem = { ...existing, ...lt };
-                            } else {
-                                // 时间戳相同或均缺失时（历史数据兼容）：针对伴读任务做阅读进度对比
-                                const isReading = !!(lt.readingConfig?.isReading || lt.frequencyType === 'reading' || existing.readingConfig?.isReading || existing.frequencyType === 'reading');
-                                if (isReading) {
-                                    const lProg = lt.readingConfig?.currentProgress || 0;
-                                    const cProg = existing.readingConfig?.currentProgress || 0;
-                                    const lDone = !!lt.readingConfig?.needsNextBook || lProg >= (lt.readingConfig?.totalPages || 100);
-                                    const cDone = !!existing.readingConfig?.needsNextBook || cProg >= (existing.readingConfig?.totalPages || 100);
-                                    const lNotesLen = Array.isArray(lt.readingConfig?.notes) ? lt.readingConfig.notes.length : 0;
-                                    const cNotesLen = Array.isArray(existing.readingConfig?.notes) ? existing.readingConfig.notes.length : 0;
-
-                                    if (cDone && !lDone) {
-                                        mergedItem = { ...lt, ...existing };
-                                    } else if (lDone && !cDone) {
-                                        mergedItem = { ...existing, ...lt };
-                                    } else if (cProg > lProg || cNotesLen > lNotesLen) {
-                                        mergedItem = { ...lt, ...existing };
-                                    } else if (lProg > cProg || lNotesLen > cNotesLen) {
-                                        mergedItem = { ...existing, ...lt };
-                                    } else {
-                                        mergedItem = { ...existing, ...lt };
-                                    }
-                                } else {
-                                    mergedItem = { ...existing, ...lt };
-                                }
-                            }
-
-                            // 伴读书阁：合并心得感悟金句 notes，避免任一端的心得丢失
-                            if (mergedItem.readingConfig) {
-                                const lNotesArr = Array.isArray(lt.readingConfig?.notes) ? lt.readingConfig.notes : [];
-                                const cNotesArr = Array.isArray(existing.readingConfig?.notes) ? existing.readingConfig.notes : [];
-                                if (lNotesArr.length > 0 && cNotesArr.length > 0) {
-                                    const seenNotes = new Set();
-                                    const combinedNotes = [];
-                                    [...cNotesArr, ...lNotesArr].forEach(n => {
-                                        const qKey = typeof n === 'string' ? n : `${n.date || ''}_${n.progress || ''}_${(n.text || '').trim()}`;
-                                        if (!seenNotes.has(qKey)) {
-                                            seenNotes.add(qKey);
-                                            combinedNotes.push(n);
-                                        }
-                                    });
-                                    mergedItem.readingConfig = {
-                                        ...mergedItem.readingConfig,
-                                        notes: combinedNotes
-                                    };
-                                }
-                            }
+                            const mergedItem = (lt.readingConfig?.isReading || lt.frequencyType === 'reading') &&
+                                (existing.readingConfig?.isReading || existing.frequencyType === 'reading')
+                                ? mergeReadingTaskItem(lt, existing)
+                                : ctTime > ltTime ? { ...lt, ...existing } : { ...existing, ...lt };
 
                             if (JSON.stringify(mergedItem) !== JSON.stringify(existing)) {
                                 cloudChanged = true;
@@ -4732,172 +4696,6 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
 
                     if (JSON.stringify(mergedArr) !== JSON.stringify(lTasks)) localChanged = true;
                     if (JSON.stringify(mergedArr) !== JSON.stringify(cTasks)) cloudChanged = true;
-                });
-
-                return { merged, localChanged, cloudChanged };
-            };
-
-            // 天工书阁已读完藏书历史深度合并：{ child: [book] }
-            // 1. 支持删除墓碑（app_deleted_reading_books_v1），被删除的书目不从云端复活
-            // 2. 按书名与 taskId 深度去重，合并金句心得与进度数据
-            const mergeReadingHistory = (localObj, cloudObj) => {
-                if (!localObj || typeof localObj !== 'object' || !cloudObj || typeof cloudObj !== 'object') return null;
-                const merged = {};
-                const allChildren = new Set([...Object.keys(localObj), ...Object.keys(cloudObj)]);
-                let localChanged = false, cloudChanged = false;
-                const deletedTombstones = getDeletedReadingBookTombstones();
-                const deletedProfileTombstones = getDeletedProfileTombstones();
-                const now = Date.now();
-
-                allChildren.forEach(child => {
-                    if (child === '0' || child === 'undefined' || child === 'null' || !child) return;
-                    if (child === '测试员' || child === 'TESTER') {
-                        merged[child] = Array.isArray(localObj[child]) ? localObj[child] : [];
-                        return;
-                    }
-                    if (isChildOrProfileDeleted(child, deletedProfileTombstones)) {
-                        if (cloudObj[child] && cloudObj[child].length > 0) cloudChanged = true;
-                        return;
-                    }
-
-                    const lList = Array.isArray(localObj[child]) ? localObj[child] : [];
-                    const cList = Array.isArray(cloudObj[child]) ? cloudObj[child] : [];
-                    const childTombstones = deletedTombstones[child] || {};
-
-                    const isTombstoned = (b) => {
-                        if (!b) return true;
-                        const idKey = b.id ? String(b.id) : null;
-                        const titleKey = (b.bookTitle || b.title) ? String(b.bookTitle || b.title).trim() : null;
-                        if (idKey && childTombstones[idKey] && (now - childTombstones[idKey] < 30 * 86400000)) return true;
-                        if (titleKey && childTombstones[titleKey] && (now - childTombstones[titleKey] < 30 * 86400000)) return true;
-                        return false;
-                    };
-
-                    const validC = cList.filter(b => !isTombstoned(b));
-                    if (validC.length !== cList.length) cloudChanged = true;
-
-                    const validL = lList.filter(b => !isTombstoned(b));
-                    if (validL.length !== lList.length) localChanged = true;
-
-                    const bookMap = new Map();
-                    // 1. 载入云端藏书
-                    validC.forEach(b => {
-                        const key = (b.bookTitle || b.title || b.id || '').trim().toLowerCase();
-                        if (key) bookMap.set(key, b);
-                    });
-
-                    // 2. 合入本地藏书（若同名则合并金句与属性）
-                    validL.forEach(b => {
-                        const key = (b.bookTitle || b.title || b.id || '').trim().toLowerCase();
-                        if (!key) return;
-                        if (!bookMap.has(key)) {
-                            bookMap.set(key, b);
-                            cloudChanged = true;
-                        } else {
-                            const existing = bookMap.get(key);
-                            const existingQuotes = Array.isArray(existing.quotes) ? existing.quotes : [];
-                            const localQuotes = Array.isArray(b.quotes) ? b.quotes : [];
-                            const seenQuotes = new Set();
-                            const combinedQuotes = [];
-                            [...existingQuotes, ...localQuotes].forEach(q => {
-                                const qKey = typeof q === 'string' ? q : `${q.date || ''}_${q.progress || ''}_${(q.text || '').trim()}`;
-                                if (!seenQuotes.has(qKey)) {
-                                    seenQuotes.add(qKey);
-                                    combinedQuotes.push(q);
-                                }
-                            });
-                            const mergedBook = {
-                                ...existing,
-                                ...b,
-                                quotes: combinedQuotes,
-                                totalPages: Math.max(existing.totalPages || 0, b.totalPages || 0),
-                                grandReward: Math.max(existing.grandReward || 0, b.grandReward || 0),
-                                completedDate: b.completedDate || existing.completedDate
-                            };
-                            bookMap.set(key, mergedBook);
-                            if (JSON.stringify(mergedBook) !== JSON.stringify(existing)) {
-                                cloudChanged = true;
-                            }
-                        }
-                    });
-
-                    const mergedArr = Array.from(bookMap.values()).sort((a, b) => (b.completedDate || '').localeCompare(a.completedDate || ''));
-                    merged[child] = mergedArr;
-
-                    if (JSON.stringify(mergedArr) !== JSON.stringify(lList)) localChanged = true;
-                    if (JSON.stringify(mergedArr) !== JSON.stringify(cList)) cloudChanged = true;
-                });
-
-                return { merged, localChanged, cloudChanged };
-            };
-
-            // 待续书架深度合并：{ child: [shelvedBook] }
-            const mergeReadingShelved = (localObj, cloudObj) => {
-                if (!localObj || typeof localObj !== 'object' || !cloudObj || typeof cloudObj !== 'object') return null;
-                const merged = {};
-                const allChildren = new Set([...Object.keys(localObj), ...Object.keys(cloudObj)]);
-                let localChanged = false, cloudChanged = false;
-                const deletedTombstones = getDeletedReadingBookTombstones();
-                const deletedProfileTombstones = getDeletedProfileTombstones();
-                const now = Date.now();
-
-                allChildren.forEach(child => {
-                    if (child === '0' || child === 'undefined' || child === 'null' || !child) return;
-                    if (child === '测试员' || child === 'TESTER') {
-                        merged[child] = Array.isArray(localObj[child]) ? localObj[child] : [];
-                        return;
-                    }
-                    if (isChildOrProfileDeleted(child, deletedProfileTombstones)) {
-                        if (cloudObj[child] && cloudObj[child].length > 0) cloudChanged = true;
-                        return;
-                    }
-
-                    const lList = Array.isArray(localObj[child]) ? localObj[child] : [];
-                    const cList = Array.isArray(cloudObj[child]) ? cloudObj[child] : [];
-                    const childTombstones = deletedTombstones[child] || {};
-
-                    const isTombstoned = (b) => {
-                        if (!b) return true;
-                        const idKey = b.id ? String(b.id) : null;
-                        const titleKey = (b.bookTitle || b.title) ? String(b.bookTitle || b.title).trim() : null;
-                        if (idKey && childTombstones[idKey] && (now - childTombstones[idKey] < 30 * 86400000)) return true;
-                        if (titleKey && childTombstones[titleKey] && (now - childTombstones[titleKey] < 30 * 86400000)) return true;
-                        return false;
-                    };
-
-                    const validC = cList.filter(b => !isTombstoned(b));
-                    if (validC.length !== cList.length) cloudChanged = true;
-
-                    const validL = lList.filter(b => !isTombstoned(b));
-                    if (validL.length !== lList.length) localChanged = true;
-
-                    const shelveMap = new Map();
-                    validC.forEach(b => {
-                        const key = (b.bookTitle || b.title || b.id || '').trim().toLowerCase();
-                        if (key) shelveMap.set(key, b);
-                    });
-
-                    validL.forEach(b => {
-                        const key = (b.bookTitle || b.title || b.id || '').trim().toLowerCase();
-                        if (!key) return;
-                        if (!shelveMap.has(key)) {
-                            shelveMap.set(key, b);
-                            cloudChanged = true;
-                        } else {
-                            const existing = shelveMap.get(key);
-                            const chosen = (b.currentProgress || 0) >= (existing.currentProgress || 0) ? { ...existing, ...b } : { ...b, ...existing };
-                            shelveMap.set(key, chosen);
-                            if (JSON.stringify(chosen) !== JSON.stringify(existing)) {
-                                cloudChanged = true;
-                            }
-                        }
-                    });
-
-                    const mergedArr = Array.from(shelveMap.values());
-                    merged[child] = mergedArr;
-
-                    if (JSON.stringify(mergedArr) !== JSON.stringify(lList)) localChanged = true;
-                    if (JSON.stringify(mergedArr) !== JSON.stringify(cList)) cloudChanged = true;
                 });
 
                 return { merged, localChanged, cloudChanged };
@@ -5176,8 +4974,6 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 'app_stars_v1': (l, c) => mergeStars(l, c),
                 // 宠物增益数组：{ child: [buff] }
                 'app_pet_buffs_v1': (l, c) => mergeChildArrays(l, c),
-                // 天工书阁暂存书架：{ child: [book] }
-                'app_reading_shelved_v1': (l, c) => mergeChildArrays(l, c),
                 // AI 对话历史：{ child: [chat] }
                 'app_ai_chat_history': (l, c) => mergeChildArrays(l, c),
                 // 大事纪：顶层数组，按 id 并集，时间倒序
@@ -5229,10 +5025,8 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     if (!local || !cloud || typeof local !== 'object' || typeof cloud !== 'object') return null;
                     return semanticResult(mergeLegacyParentAccess(local, cloud), local, cloud);
                 },
-                // 天工书阁读完名著历史：{ child: [book] }，支持删除墓碑与按书名去重
-                'app_reading_history_v1': (l, c) => mergeReadingHistory(l, c),
-                // 待续书架：{ child: [shelvedBook] }，支持删除墓碑与合并
-                'app_reading_shelved_v1': (l, c) => mergeReadingShelved(l, c),
+                'app_reading_history_v1': (l, c) => mergeBookLists(l, c, getDeletedReadingBookTombstones(), mergeReadingHistoryList),
+                'app_reading_shelved_v1': (l, c) => mergeBookLists(l, c, getDeletedReadingBookTombstones(), mergeReadingShelvedList),
                 // 作业登记记录：{ child: [record] }，按 id 并集，日期倒序
                 'app_homework_records_v1': (l, c) => mergeChildArrays(l, c, (a, b) => (b.date || '').localeCompare(a.date || '')),
                 // 考试成绩记录：{ child: [record] }，按 id 并集，日期倒序
@@ -5400,6 +5194,16 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     window._syncActiveCloudCheckins = null;
                 }
 
+                // Apply removals before combining the shelf lists, even on first pull.
+                const deletedBooksKey = 'app_deleted_reading_books_v1';
+                if (cloudData[deletedBooksKey]) {
+                    const deleted = tryMergeSyncKey(deletedBooksKey, localSnapshot[deletedBooksKey] || '{}', cloudData[deletedBooksKey]);
+                    if (deleted?.localChanged) {
+                        writes[deletedBooksKey] = deleted.value;
+                        storage.setItem(deletedBooksKey, deleted.value);
+                    }
+                    if (deleted?.cloudChanged) needUpload = true;
+                }
                 // 优先处理打卡删除墓碑：确保打卡记录、星星历史与金元宝账单合并时感知最新墓碑
                 if ('app_deleted_checkins_v1' in cloudData) {
                     const localCheckinDelStr = ('app_deleted_checkins_v1' in localSnapshot) ? localSnapshot['app_deleted_checkins_v1'] : null;
@@ -6338,13 +6142,13 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
 
                 // 伴读任务今日有读才汇总进展，没读绝不标 ❌
                 const readingTasks = (tasks[childName] || []).filter(t => t.readingConfig?.isReading || t.frequencyType === 'reading');
-                const readingDoneToday = readingTasks.filter(t => checkinsData[childName]?.[t.id]?.[today]);
+                const readingDoneToday = readingTasks.filter(t => isReadToday(t, checkinsData[childName]?.[t.id], today));
                 let readingSection = '';
                 if (readingDoneToday.length > 0) {
                     const rList = readingDoneToday.map(t => {
                         const title = t.readingConfig?.bookTitle || t.name;
                         const cur = t.readingConfig?.currentProgress || 0;
-                        return `- 📖 《${title}》（已读至第 ${cur} 页）`;
+                        return `- 📖 《${title}》（已读 ${cur} ${readingMeter(t.readingConfig).unit}）`;
                     }).join('\n');
                     readingSection = `\n>\n> 📚 **伴读书阁今日进展：**\n${rList}`;
                 }
@@ -6888,6 +6692,11 @@ ${context}
                         return;
                     }
                 }
+                if (targetTab === 'reading-new') {
+                    setShowReadingPavilion(false);
+                    setAddingBookFor(activeChild);
+                    return;
+                }
                 setSettingsInitialTab(typeof targetTab === 'string' ? targetTab : 'parent');
                 setShowSettings(true);
                 checkAchievements('settings'); 
@@ -7391,22 +7200,10 @@ ${context}
                 }
             };
 
-            // --- 【伴读书阁】直接打开选下一本书窗口 ---
-            const handleOpenReadingTransition = (task) => {
-                const t = task || (tasks[activeChild] || []).find(it => it.readingConfig?.isReading || it.frequencyType === 'reading');
-                if (!t) return;
-                const rCfg = t.readingConfig || {};
-                setReadingTransitionModal({
-                    show: true,
-                    data: {
-                        taskId: t.id,
-                        finishedTitle: rCfg.bookTitle || t.name,
-                        period: rCfg.period || 'weekly',
-                        grandReward: rCfg.grandReward || 30
-                    }
-                });
+            const openPavilion = (tab = 'current') => {
+                setPavilionTab(tab);
+                setShowReadingPavilion(true);
             };
-
             const handleCellClick = (taskId, date) => {
                 const task = (tasks[deferredActiveChild] || []).find(t => t.id === taskId);
                 if (!task) return;
@@ -7414,12 +7211,8 @@ ${context}
                 if (task.deadline && date > task.deadline) return;
 
                 const today = getLocalDateKey(0);
-                // 伴读任务专属：若点击的是今天，若全本已读完则直接引导选新书，否则打开极速记进度小窗
-                if (task.readingConfig?.isReading && date === today) {
-                    if (task.readingConfig?.needsNextBook || (task.readingConfig?.currentProgress >= (task.readingConfig?.totalPages || 100))) {
-                        handleOpenReadingTransition(task);
-                        return;
-                    }
+                if ((task.readingConfig?.isReading || task.frequencyType === 'reading') && date === today) {
+                    if (!isActiveReading(task, today)) return;
                     setReadingTaskForCheckin(task);
                     setShowReadingQuickCheckin(true);
                     return;
@@ -7964,185 +7757,80 @@ ${context}
                     triggerSyncUpload();
                 };
 
-            // --- 【伴读书阁】记录今日阅读进度与通关大奖结算 ---
-            const handleSaveReadingProgress = ({ taskId, newProgress, increment, mode, note, isFinished, grandReward }) => {
-                const task = (tasks[activeChild] || []).find(t => t.id === taskId);
+            const currentReading = (snapshot) => {
+                const task = (tasks[activeChild] || []).find(t => t.id === snapshot?.id);
+                if (!isActiveReading(task, readingToday) || readingRevision(task) !== readingRevision(snapshot)) {
+                    showToast('warning', '这本书的进度或设置已更新，请重新打开后再记录。');
+                    return null;
+                }
+                return task;
+            };
+            // Store the task, shelf, check-in and ledger changes in one local
+            // journal entry. React also receives the durable snapshot if a
+            // background sync is currently refreshing useStickyState.
+            const commitReading = (updated, changes = {}) => {
+                try {
+                    flushPendingState();
+                    const list = tasks[activeChild] || [];
+                    const values = { ...changes };
+                    if (updated) {
+                        const next = list.some(t => t.id === updated.id)
+                            ? list.map(t => t.id === updated.id ? updated : t)
+                            : [...list, updated];
+                        values.app_tasks_v2 = { ...tasks, [activeChild]: next };
+                    }
+                    commitDurable(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, JSON.stringify(value)])));
+                } catch {
+                    showToast('error', '阅读记录未保存，请检查本机存储空间后重试。');
+                    return false;
+                }
+                triggerSyncUpload();
+                return true;
+            };
+
+            const archiveExisting = snapshot => {
+                const task = currentReading(snapshot);
+                if (!task || !needsArchiveReview(task)) return false;
+                const list = readingHistory[activeChild] || [];
+                const updated = changeReadingTask(task, {
+                    status: 'finished', completedDate: readingToday, paidReward: 0,
+                    deadlineDate: readingAward(task, readingToday).deadline, grandRewardClaimed: true
+                });
+                const entry = finishEntry(updated, readingToday);
+                const existing = list.some(b => b.readingId === entry.readingId ||
+                    (b.taskId === task.id && (b.bookTitle || b.title) === entry.bookTitle));
+                if (!commitReading(updated, existing ? {} : {
+                    app_reading_history_v1: { ...readingHistory, [activeChild]: [entry, ...list] }
+                })) return false;
+                setReadingNotice({child:activeChild, title:entry.bookTitle, reward:0});
+                return true;
+            };
+
+            const handleSaveReadingProgress = ({ snapshot, input, finish, note }) => {
+                const task = currentReading(snapshot);
                 if (!task) return;
+                const { valid, next, increment, finished } = progressChange(task, input, finish);
+                if (!valid) return;
                 const today = getLocalDateKey(0);
-
-                // 1. 更新任务伴读设定 (readingConfig)
-                const currentNotes = Array.isArray(task.readingConfig?.notes) ? [...task.readingConfig.notes] : [];
-                if (note && note.trim()) {
-                    currentNotes.push({ date: today, text: note.trim(), progress: newProgress });
-                }
-
-                const rCfg = task.readingConfig || {};
-                const rStartDate = rCfg.startDate || task.startDate || today;
-                const rDeadline = (() => {
-                    if (rCfg.deadlineDate) return rCfg.deadlineDate;
-                    const d = new Date(rStartDate.replace(/-/g, '/'));
-                    if (rCfg.period === 'monthly') {
-                        d.setDate(d.getDate() + 30);
-                    } else {
-                        d.setDate(d.getDate() + 7);
-                    }
-                    const year = d.getFullYear();
-                    const month = String(d.getMonth() + 1).padStart(2, '0');
-                    const day = String(d.getDate()).padStart(2, '0');
-                    return `${year}-${month}-${day}`;
-                })();
-
-                const isOverdue = today > rDeadline;
-                const finalGrandReward = grandReward !== undefined 
-                    ? grandReward 
-                    : (isOverdue ? (rCfg.overdueGrandReward ?? 20) : (rCfg.grandReward ?? 30));
-
-                const now = Date.now();
-                const targetTitle = (rCfg.bookTitle || task.name || '').trim();
-
-                const updatedTask = {
-                    ...task,
-                    updatedAt: now,
-                    readingConfig: {
-                        ...task.readingConfig,
-                        currentProgress: newProgress,
-                        notes: currentNotes,
-                        updatedAt: now
-                    }
-                };
-
-                // 2. 满贯通关判定 (达成 100% 进度)
-                if (isFinished) {
-                    // 核心要求：绝不让任务从列表中消失，保持槽位持久运转；标记待换新书
-                    updatedTask.earlyCompleted = false;
-                    updatedTask.readingConfig = {
-                        ...updatedTask.readingConfig,
-                        needsNextBook: true,
-                        lastFinishedBook: {
-                            title: targetTitle,
-                            completedDate: today,
-                            grandReward: finalGrandReward
-                        },
-                        updatedAt: now
-                    };
-
-                    // 存入孩子的天工藏书阁历史（若已存在该书则更新属性与金句，绝不重复生成多本）
-                    const bookEntry = {
-                        id: `book_${taskId}_${Date.now()}`,
-                        taskId: task.id,
-                        title: targetTitle,
-                        bookTitle: targetTitle,
-                        author: rCfg.author || '',
-                        coverEmoji: rCfg.coverEmoji || '📖',
-                        period: rCfg.period || 'weekly',
-                        mode: rCfg.mode || 'pages',
-                        totalPages: rCfg.totalPages || rCfg.totalChapters || newProgress,
-                        grandReward: finalGrandReward,
-                        completedDate: today,
-                        quotes: currentNotes,
-                        isOverdue
-                    };
-
-                    // 清除此前可能存在的同名删除墓碑
-                    removeDeletedReadingBookTombstone(activeChild, targetTitle);
-                    if (task.id) removeDeletedReadingBookTombstone(activeChild, `book_${task.id}`);
-
-                    let alreadyRewarded = !!task.readingConfig?.grandRewardClaimed;
-
-                    setReadingHistory(prev => {
-                        const childHistory = Array.isArray(prev[activeChild]) ? [...prev[activeChild]] : [];
-                        const existingIdx = childHistory.findIndex(b => {
-                            const bTitle = (b.bookTitle || b.title || '').trim().toLowerCase();
-                            return (b.taskId === task.id && bTitle === targetTitle.toLowerCase()) || (bTitle && bTitle === targetTitle.toLowerCase());
-                        });
-
-                        if (existingIdx >= 0) {
-                            const existing = childHistory[existingIdx];
-                            alreadyRewarded = true;
-                            const updated = {
-                                ...existing,
-                                ...bookEntry,
-                                id: existing.id,
-                                quotes: currentNotes.length > 0 ? currentNotes : (existing.quotes || [])
-                            };
-                            childHistory[existingIdx] = updated;
-                            return {
-                                ...prev,
-                                [activeChild]: childHistory
-                            };
-                        } else {
-                            return {
-                                ...prev,
-                                [activeChild]: [bookEntry, ...childHistory]
-                            };
-                        }
-                    });
-                    storage.markKeyVersion('app_reading_history_v1');
-
-                    // 发放通关大奖金元宝（防重：同一本书已领过通关大奖则不重复发放）
-                    if (finalGrandReward > 0 && !alreadyRewarded) {
-                        const grandRewardKey = `${activeChild}-READING_GRAND-${taskId}-${Date.now()}`;
-                        setWheelHistory(prev => ({ ...prev, [grandRewardKey]: finalGrandReward }));
-                        updateStats(activeChild, 'gold_earn', finalGrandReward, { source: 'reading_grand', dateKey: today });
-                        updatedTask.readingConfig.grandRewardClaimed = true;
-                    }
-
-                    confetti({ particleCount: 150, spread: 80, origin: { y: 0.6 } });
-                    showToast('success', `🎉 恭喜读完全本《${targetTitle}》！${isOverdue ? '顺延续读' : '按期'}通关大奖 +${finalGrandReward} 金元宝！已入驻天工书阁！`, { duration: 4500 });
-
-                    // 自动弹出无缝接力小窗引导选下一本
-                    setReadingTransitionModal({
-                        show: true,
-                        data: {
-                            taskId: task.id,
-                            finishedTitle: targetTitle,
-                            period: rCfg.period || 'weekly'
-                        }
-                    });
-                } else {
-                    // 若修改打卡页数改为未读完（如从 100% 改为较小页数）：重置待选新书状态，并从藏书阁清理未读完的书目
-                    if (task.readingConfig?.needsNextBook) {
-                        updatedTask.readingConfig.needsNextBook = false;
-                        updatedTask.readingConfig.lastFinishedBook = null;
-                        setReadingHistory(prev => ({
-                            ...prev,
-                            [activeChild]: (prev[activeChild] || []).filter(b => {
-                                const bTitle = (b.bookTitle || b.title || '').trim().toLowerCase();
-                                return bTitle !== targetTitle.toLowerCase();
-                            })
-                        }));
-                        recordDeletedReadingBook(activeChild, targetTitle);
-                        storage.markKeyVersion('app_reading_history_v1');
-                    }
-                }
-
-                // 保存任务数据并标记修改版本
-                setTasks(prev => ({
-                    ...prev,
-                    [activeChild]: (prev[activeChild] || []).map(t => t.id === taskId ? updatedTask : t)
-                }));
-                storage.markKeyVersion('app_tasks_v2');
-
-                // 3. 登记今日普通打卡记录 (兼容多次打卡、普通打卡与工资/周统计)
-                const readingMinutes = mode === 'duration' ? (increment || 20) : (task.readingConfig?.dailyTargetMinutes || 20);
-                const newCheckins = { ...checkins };
-                const childData = newCheckins[activeChild] || {};
-                const taskData = childData[taskId] || {};
-                const isMulti = task.multiCheckin && task.frequencyType === 'daily_must';
-                const sessionTimestamp = Date.now();
-
-                if (isMulti) {
-                    const existingVal = taskData[today];
-                    const existingArr = Array.isArray(existingVal) ? [...existingVal] : (typeof existingVal === 'number' ? [{ m: existingVal, u: 0, t: Date.now() - 1 }] : []);
-                    existingArr.push({ m: readingMinutes, u: increment || 1, t: sessionTimestamp });
-                    newCheckins[activeChild] = { ...childData, [taskId]: { ...taskData, [today]: existingArr } };
-                } else {
-                    newCheckins[activeChild] = { ...childData, [taskId]: { ...taskData, [today]: readingMinutes } };
-                }
-                setCheckins(newCheckins);
-                removeDeletedCheckinTombstone(activeChild, taskId, today);
-
-                // 4. 每日打卡常规金元宝与星星结算
+                const taskId = task.id;
+                const cfg = task.readingConfig || {};
+                const { reward, deadline } = readingAward(task, today);
+                const historyKey = activeChild + '-TASK-' + taskId + '-' + today;
+                const starKey = activeChild + '-STAR_CHECKIN-' + taskId + '-' + today;
+                const prizeKey = grandKey(activeChild, readingId(task));
+                const prior = checkins[activeChild]?.[taskId] || {};
+                const firstToday = !isReadToday(task, prior, today) && !(historyKey in wheelHistory) && !(starKey in starHistory);
+                const notes = [...(cfg.notes || [])];
+                if (note) notes.push({ date: today, text: note, progress: next });
+                const updated = changeReadingTask(task, {
+                    bookTitle: bookTitle(task), currentProgress: next, notes, deadlineDate: deadline,
+                    ...(finished && { status: 'finished', completedDate: today, grandRewardClaimed: true,
+                        paidReward: wheelHistory[prizeKey] ?? reward })
+                });
+                // One record per book/day. A zero-minute entry marks unmeasured reading
+                // without creating a new payable session for each progress update.
+                const dailyRecord = cfg.mode === 'duration' ? readingMeter(cfg, prior, today).cur + increment
+                    : prior[today] ?? [{ m: 0, u: 0, t: 0 }];
                 let multiplier = 1;
                 const childBuffs = activeBuffs[activeChild] || {};
                 const investStart = childBuffs.investStart || (childBuffs.investExpire ? dateKeySubtractDays(childBuffs.investExpire, 30) : today);
@@ -8150,21 +7838,30 @@ ${context}
                     multiplier = childBuffs.investMultiplier;
                 }
                 const dailyReward = (task.reward ?? 3) * multiplier;
-                const historyKey = isMulti
-                    ? `${activeChild}-TASK-${taskId}-${today}_${sessionTimestamp}`
-                    : `${activeChild}-TASK-${taskId}-${today}`;
-                setWheelHistory(prev => ({ ...prev, [historyKey]: dailyReward }));
-
-                updateStats(activeChild, 'checkin', 1, { taskName: task.name, dateKey: today });
-                updateStats(activeChild, 'gold_earn', dailyReward, { source: 'task', dateKey: today });
-
-                // 发放星星
-                const starKey = isMulti
-                    ? `${activeChild}-STAR_CHECKIN-${taskId}-${today}_${sessionTimestamp}`
-                    : `${activeChild}-STAR_CHECKIN-${taskId}-${today}`;
-                if (!starHistory[starKey]) {
-                    setStarHistory(prev => ({ ...prev, [starKey]: 3 }));
+                const changes = {
+                    app_checkins_v2: { ...checkins, [activeChild]: { ...checkins[activeChild],
+                        [taskId]: { ...prior, [today]: dailyRecord } } }
+                };
+                const book = finished && finishEntry(updated, today);
+                if (book) changes.app_reading_history_v1 = { ...readingHistory, [activeChild]: [book,
+                    ...(readingHistory[activeChild] || []).filter(b => b.readingId !== book.readingId)] };
+                const grant = finished && reward > 0 && !(prizeKey in wheelHistory);
+                if (firstToday || grant) changes.app_wheel_history = { ...wheelHistory,
+                    ...(firstToday && { [historyKey]: dailyReward }), ...(grant && { [prizeKey]: reward }) };
+                if (firstToday) changes.app_star_history_v1 = { ...starHistory, [starKey]: 3 };
+                if (!commitReading(updated, changes)) return false;
+                removeDeletedCheckinTombstone(activeChild, taskId, today);
+                if (grant) updateStats(activeChild, 'gold_earn', reward, { source: 'reading_grand', dateKey: today });
+                if (book) {
+                    setReadingNotice({ child: activeChild, title: book.bookTitle, reward: book.grandReward });
+                    confetti({ particleCount: 60, spread: 75, origin: { y: 0.6 } });
                 }
+                if (!firstToday) {
+                    if (!finished) showToast('success', '阅读进度已更新，今日打卡奖励已领取。');
+                    return;
+                }
+                updateStats(activeChild, 'checkin', 1, { taskName: bookTitle(task), dateKey: today });
+                updateStats(activeChild, 'gold_earn', dailyReward, { source: 'task', dateKey: today });
 
                 // 宠物心情 +5
                 const linkedPetId = activePet[activeChild];
@@ -8179,8 +7876,7 @@ ${context}
                     });
                 }
 
-                triggerSyncUpload();
-                showToast('success', `📖 今日阅读已记录！+${dailyReward} 金元宝，+3 星星！`);
+                if (!finished) showToast('success', '今日阅读已记录！+' + dailyReward + ' 金元宝，+3 星星');
 
                 // 准时打卡时间抽卡奖励 & 打卡即时奖励（严格按：先抽卡、抽完再执行即时转盘奖励）
                 const currentTask = (tasks[activeChild] || []).find(t => t.id === taskId) || task;
@@ -8201,176 +7897,33 @@ ${context}
                 });
             };
 
-            // --- 【伴读书阁】接力开启下一本新书 ---
-            const handleSwitchNextBook = ({ taskId, bookTitle, author, coverEmoji, period, mode, totalPages, totalChapters, grandReward, overdueGrandReward }) => {
-                const today = getLocalDateKey(0);
-                const d = new Date();
-                if (period === 'monthly') {
-                    d.setDate(d.getDate() + 30);
-                } else {
-                    d.setDate(d.getDate() + 7);
-                }
-                const year = d.getFullYear();
-                const month = String(d.getMonth() + 1).padStart(2, '0');
-                const day = String(d.getDate()).padStart(2, '0');
-                const deadlineDate = `${year}-${month}-${day}`;
-                const now = Date.now();
 
-                setTasks(prev => {
-                    const list = prev[activeChild] || [];
-                    return {
-                        ...prev,
-                        [activeChild]: list.map(t => {
-                            if (t.id !== taskId) return t;
-                            return {
-                                ...t,
-                                updatedAt: now,
-                                earlyCompleted: false,
-                                frequencyType: 'reading',
-                                readingConfig: {
-                                    ...t.readingConfig,
-                                    isReading: true,
-                                    bookTitle,
-                                    author: author || '',
-                                    coverEmoji: coverEmoji || '📖',
-                                    period: period || 'weekly',
-                                    mode: mode || 'pages',
-                                    totalPages: totalPages || 180,
-                                    totalChapters: totalChapters || 12,
-                                    dailyTargetMinutes: t.readingConfig?.dailyTargetMinutes || 20,
-                                    targetCount: totalPages || 180,
-                                    currentProgress: 0,
-                                    grandReward: grandReward ?? 30,
-                                    overdueGrandReward: overdueGrandReward ?? 20,
-                                    startDate: today,
-                                    deadlineDate,
-                                    notes: [],
-                                    needsNextBook: false,
-                                    grandRewardClaimed: false,
-                                    updatedAt: now
-                                }
-                            };
-                        })
-                    };
-                });
-                storage.markKeyVersion('app_tasks_v2');
-                showToast('success', `📖 已为《${bookTitle}》开启新伴读之旅！加油！`);
-                triggerSyncUpload();
-            };
-
-            // --- 【伴读书阁】插书签暂存换书 ---
-            const handleShelveBook = (taskId, customProgress) => {
-                const task = (tasks[activeChild] || []).find(t => t.id === taskId);
+            const handleShelveBook = snapshot => {
+                const task = currentReading(snapshot);
                 if (!task) return;
-                const today = getLocalDateKey(0);
-                const rCfg = task.readingConfig || {};
-                const bookTitle = rCfg.bookTitle || task.name;
-                const currentProgress = (typeof customProgress === 'number' && customProgress > 0)
-                    ? customProgress
-                    : (rCfg.currentProgress || 0);
-                const now = Date.now();
-                const shelvedEntry = {
-                    id: `shelve_${taskId}_${now}`,
-                    taskId: task.id,
-                    bookTitle,
-                    author: rCfg.author || '',
-                    coverEmoji: rCfg.coverEmoji || '📖',
-                    period: rCfg.period || 'weekly',
-                    mode: rCfg.mode || 'pages',
-                    totalPages: rCfg.totalPages || 180,
-                    totalChapters: rCfg.totalChapters || 12,
-                    currentProgress,
-                    grandReward: rCfg.grandReward || 30,
-                    overdueGrandReward: rCfg.overdueGrandReward || 20,
-                    notes: rCfg.notes || [],
-                    startDate: rCfg.startDate || today,
-                    deadlineDate: rCfg.deadlineDate,
-                    shelvedDate: today
-                };
-                setShelvedBooks(prev => ({
-                    ...prev,
-                    [activeChild]: [shelvedEntry, ...(prev[activeChild] || [])]
-                }));
-                storage.markKeyVersion('app_reading_shelved_v1');
-
-                setTasks(prev => ({
-                    ...prev,
-                    [activeChild]: (prev[activeChild] || []).map(t => {
-                        if (t.id !== taskId) return t;
-                        return {
-                            ...t,
-                            updatedAt: now,
-                            readingConfig: {
-                                ...t.readingConfig,
-                                currentProgress: 0,
-                                needsNextBook: true,
-                                lastFinishedBook: null,
-                                grandRewardClaimed: false,
-                                updatedAt: now
-                            }
-                        };
-                    })
-                }));
-                storage.markKeyVersion('app_tasks_v2');
-
-                showToast('info', `🔖 已为《${bookTitle}》插上书签暂存入待续书架！`);
-                setReadingTransitionModal({
-                    show: true,
-                    data: { taskId: task.id, period: rCfg.period || 'weekly' }
-                });
-                triggerSyncUpload();
+                const paused = changeReadingTask(task, { status: 'paused' });
+                const entry = pausedEntry(paused, readingToday);
+                if (!commitReading(paused, {
+                    app_reading_shelved_v1: { ...shelvedBooks, [activeChild]: [entry, ...(shelvedBooks[activeChild] || [])] }
+                })) return false;
+                showToast('info', '《' + entry.bookTitle + '》已放入待续书架，随时可以继续阅读。');
             };
 
-            // --- 【伴读书阁】从待续书架取回继续读 ---
-            const handleResumeShelvedBook = (shelvedEntry) => {
-                if (!shelvedEntry) return;
-                const today = getLocalDateKey(0);
-                const now = Date.now();
-                setShelvedBooks(prev => ({
-                    ...prev,
-                    [activeChild]: (prev[activeChild] || []).filter(b => b.id !== shelvedEntry.id)
-                }));
-                storage.markKeyVersion('app_reading_shelved_v1');
-
-                const readingTask = (tasks[activeChild] || []).find(t => t.id === shelvedEntry.taskId || t.readingConfig?.isReading || t.frequencyType === 'reading');
-                if (readingTask) {
-                    setTasks(prev => ({
-                        ...prev,
-                        [activeChild]: (prev[activeChild] || []).map(t => {
-                            if (t.id !== readingTask.id) return t;
-                            return {
-                                ...t,
-                                updatedAt: now,
-                                earlyCompleted: false,
-                                frequencyType: 'reading',
-                                readingConfig: {
-                                    ...t.readingConfig,
-                                    isReading: true,
-                                    bookTitle: shelvedEntry.bookTitle,
-                                    author: shelvedEntry.author,
-                                    coverEmoji: shelvedEntry.coverEmoji,
-                                    period: shelvedEntry.period,
-                                    mode: shelvedEntry.mode,
-                                    totalPages: shelvedEntry.totalPages,
-                                    totalChapters: shelvedEntry.totalChapters,
-                                    currentProgress: shelvedEntry.currentProgress,
-                                    grandReward: shelvedEntry.grandReward,
-                                    overdueGrandReward: shelvedEntry.overdueGrandReward,
-                                    notes: shelvedEntry.notes || [],
-                                    startDate: shelvedEntry.startDate || today,
-                                    deadlineDate: shelvedEntry.deadlineDate,
-                                    needsNextBook: false,
-                                    grandRewardClaimed: false,
-                                    updatedAt: now
-                                }
-                            };
-                        })
-                    }));
-                    storage.markKeyVersion('app_tasks_v2');
+            const handleResumeShelvedBook = entry => {
+                const list = tasks[activeChild] || [];
+                const current = visiblePausedBooks[activeChild].find(b => b.id === entry.id);
+                const resumed = current && resumeReading(list, current, readingToday);
+                if (!resumed) {
+                    showToast('warning', '待续书目已变化，请重新查看书架。');
+                    return;
                 }
-                showToast('success', `📖 已取回《${shelvedEntry.bookTitle}》，继续伴读！`);
+                const deleted = getDeletedReadingBookTombstones();
+                if (!commitReading(resumed, {
+                    app_deleted_reading_books_v1: { ...deleted, [activeChild]: { ...deleted[activeChild], [entry.id]: Date.now() } },
+                    app_reading_shelved_v1: { ...shelvedBooks, [activeChild]: shelvedBooks[activeChild].filter(b => b.id !== entry.id) }
+                })) return;
                 setShowReadingPavilion(false);
-                triggerSyncUpload();
+                showToast('success', '《' + bookTitle(resumed) + '》已恢复阅读。');
             };
 
             // --- 【天工书阁】从藏书书架移除/删除藏书 ---
@@ -8380,86 +7933,21 @@ ${context}
                 const targetBook = list.find(b => b.id === bookId);
                 const title = targetBook?.bookTitle || targetBook?.title || '该书';
 
-                recordDeletedReadingBook(child, bookId);
-                if (targetBook?.title || targetBook?.bookTitle) {
-                    recordDeletedReadingBook(child, (targetBook.bookTitle || targetBook.title).trim());
-                }
-
-                setReadingHistory(prev => ({
-                    ...prev,
-                    [child]: (prev[child] || []).filter(b => b.id !== bookId)
-                }));
-                storage.markKeyVersion('app_reading_history_v1');
+                const tomb = getDeletedReadingBookTombstones();
+                if (!commitReading(null, {
+                    app_deleted_reading_books_v1: { ...tomb, [child]: { ...tomb[child], [bookId]: Date.now() } },
+                    app_reading_history_v1: { ...readingHistory, [child]: list.filter(b => b.id !== bookId) }
+                })) return;
                 showToast('success', `🗑️ 已将《${title}》从藏书书架移除`);
-                triggerSyncUpload();
             };
 
             // --- 【天工书阁】编辑藏书书架书目信息 ---
             const handleEditReadingHistoryBook = (updatedBook, child = activeChild) => {
                 if (!updatedBook || !updatedBook.id) return;
                 const title = updatedBook.bookTitle || updatedBook.title || '藏书';
-                setReadingHistory(prev => ({
-                    ...prev,
-                    [child]: (prev[child] || []).map(b => b.id === updatedBook.id ? { ...b, ...updatedBook } : b)
-                }));
-                storage.markKeyVersion('app_reading_history_v1');
+                const entries = (readingHistory[child] || []).map(b => b.id === updatedBook.id ? { ...b, ...updatedBook, editedAt: Date.now() } : b);
+                if (!commitReading(null, { app_reading_history_v1: { ...readingHistory, [child]: entries } })) return;
                 showToast('success', `✏️ 《${title}》信息已成功保存！`);
-                triggerSyncUpload();
-            };
-
-            // --- 【天工书阁】一键清理/去重藏书书架重复书目 ---
-            const handleDeduplicateReadingHistory = (child = activeChild) => {
-                const list = Array.isArray(readingHistory[child]) ? readingHistory[child] : [];
-                if (list.length <= 1) {
-                    showToast('info', '当前藏书书架暂无重复书目。');
-                    return;
-                }
-                const seen = new Map();
-                const duplicates = [];
-                const unique = [];
-
-                list.forEach(b => {
-                    const key = (b.bookTitle || b.title || '').trim().toLowerCase();
-                    if (!key) {
-                        unique.push(b);
-                        return;
-                    }
-                    if (!seen.has(key)) {
-                        seen.set(key, b);
-                        unique.push(b);
-                    } else {
-                        // 重复项：合并笔记金句后记录删除
-                        const existing = seen.get(key);
-                        const eQuotes = Array.isArray(existing.quotes) ? existing.quotes : [];
-                        const bQuotes = Array.isArray(b.quotes) ? b.quotes : [];
-                        const combined = [...eQuotes];
-                        bQuotes.forEach(q => {
-                            const qText = typeof q === 'string' ? q : q.text;
-                            if (!combined.some(item => (typeof item === 'string' ? item : item.text) === qText)) {
-                                combined.push(q);
-                            }
-                        });
-                        existing.quotes = combined;
-                        duplicates.push(b);
-                    }
-                });
-
-                if (duplicates.length === 0) {
-                    showToast('info', '当前藏书书架暂无重复书目。');
-                    return;
-                }
-
-                duplicates.forEach(d => {
-                    if (d.id) recordDeletedReadingBook(child, d.id);
-                });
-
-                setReadingHistory(prev => ({
-                    ...prev,
-                    [child]: unique
-                }));
-                storage.markKeyVersion('app_reading_history_v1');
-                showToast('success', `🎉 已整理书架，成功合并清理了 ${duplicates.length} 本重复藏书！`);
-                triggerSyncUpload();
             };
 
             // --- 【天工书阁】从待续书架移除书目 ---
@@ -8469,14 +7957,14 @@ ${context}
                 const target = list.find(b => b.id === shelvedId);
                 const title = target?.bookTitle || '该书';
 
-                recordDeletedReadingBook(child, shelvedId);
-                setShelvedBooks(prev => ({
-                    ...prev,
-                    [child]: (prev[child] || []).filter(b => b.id !== shelvedId)
-                }));
-                storage.markKeyVersion('app_reading_shelved_v1');
+                const owner = (tasks[child] || []).find(t => t.id === target?.taskId &&
+                    t.readingConfig?.status === 'paused' && t.readingConfig.readingId === target?.readingId);
+                const tomb = getDeletedReadingBookTombstones();
+                if (!commitReading(owner && changeReadingTask(owner, { status: 'paused', shelfRemoved: true }), {
+                    app_deleted_reading_books_v1: { ...tomb, [child]: { ...tomb[child], [shelvedId]: Date.now() } },
+                    app_reading_shelved_v1: { ...shelvedBooks, [child]: list.filter(b => b.id !== shelvedId) }
+                })) return;
                 showToast('success', `🗑️ 已将《${title}》从待续书架移除`);
-                triggerSyncUpload();
             };
 
             // --- 【元气生活】生活习惯微打卡处理器 ---
@@ -9491,6 +8979,12 @@ ${context}
                     bonusMultiplier: 2,
                     ...safeOverrides,
                 };
+                if (newTask.frequencyType === 'reading') {
+                    const added = changeReadingTask(newTask, { bookTitle: newTask.name });
+                    if (!commitReading(added)) return null;
+                    setReadingNotice(null);
+                    return added.id;
+                }
                 setTasks(prev => ({ ...prev, [activeChild]: [...(prev[activeChild]||[]), newTask] }));
                 // 清理此任务可能存在的删除墓碑
                 try {
@@ -9567,6 +9061,13 @@ ${context}
             };
 
             const updateTaskSetting = (taskId, field, value) => {
+                const task = (tasks[activeChild] || []).find(t => t.id === taskId);
+                if (task && typeof field === 'object' && field) {
+                    const edited = { ...task, ...field };
+                    if (edited.readingConfig?.isReading || edited.frequencyType === 'reading') {
+                        return commitReading(changeReadingTask(edited, { bookTitle: edited.name }));
+                    }
+                }
                 setTasks(prev => ({
                     ...prev,
                     [activeChild]: (prev[activeChild] || []).map(t => {
@@ -10559,16 +10060,11 @@ ${context}
                             setReadingTaskForCheckin(task);
                             setShowReadingQuickCheckin(true);
                         }}
-                        onOpenTransition={(task) => {
-                            setReadingTransitionModal({
-                                show: true,
-                                data: {
-                                    taskId: task.id,
-                                    finishedTitle: task.readingConfig?.bookTitle,
-                                    period: task.readingConfig?.period || 'weekly'
-                                }
-                            });
-                        }}
+                        onOpenPavilion={() => openPavilion()}
+                        onAddBook={() => handleOpenSettings('reading-new')}
+                        readingNotice={readingNotice?.child === activeChild ? readingNotice : null}
+                        onViewArchive={() => { setReadingNotice(null); openPavilion('shelf'); }}
+                        onDismissNotice={() => setReadingNotice(null)}
                         sortBy={sortBy}
                         setSortBy={setSortBy}
                         viewMode={viewMode}
@@ -11277,13 +10773,11 @@ ${context}
 							activeChild={activeChild}
 							checkins={checkins}
 							todayStr={getLocalDateKey(0)}
-							readingHistory={readingHistory}
 							onOpenQuickCheckin={(task) => {
 								setReadingTaskForCheckin(task || activeReadingTasks[0]);
 								setShowReadingQuickCheckin(true);
 							}}
-							onOpenPavilion={() => setShowReadingPavilion(true)}
-							onOpenTransitionModal={handleOpenReadingTransition}
+                            onOpenPavilion={() => openPavilion()}
 						/>
 
 						{/* 伴宠历练与灵宠仙阁悬浮按钮（位于左侧 bottom-20，支持环形探险进度圈与进行中活动悬浮面板） */}
@@ -11976,22 +11470,31 @@ ${context}
 					  profiles={profiles}
                   />
 
-				  {/* 【伴读书阁】天工书阁 · 伴读与藏书殿堂 */}
-				  <ReadingPavilionModal
+                  {addingBookFor === activeChild && activeChild && (
+                      <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm">
+                          <div role="dialog" aria-label="新增书目" aria-modal="true" className="w-full max-w-xl overflow-y-auto rounded-3xl bg-white shadow-2xl" style={{ maxHeight: '92dvh' }}>
+                              <TaskEditor readingOnly theme={theme} onCancel={() => setAddingBookFor(null)}
+                                  onSave={fields => {
+                                      if (!handleAddTask(fields)) return;
+                                      setAddingBookFor(null);
+                                      showToast('success', '《' + fields.name + '》已加入在读书目。');
+                                  }} />
+                          </div>
+                      </div>
+                  )}
+                  {showReadingPavilion && <ReadingPavilionModal
+                      key={activeChild}
+                      initialTab={pavilionTab}
+                      allTasks={tasks[activeChild] || []}
 					  show={showReadingPavilion}
 					  onClose={() => setShowReadingPavilion(false)}
 					  readingTasks={activeReadingTasks}
 					  readingHistory={readingHistory}
-					  shelvedBooks={shelvedBooks}
+                      shelvedBooks={visiblePausedBooks}
 					  onResumeShelvedBook={handleResumeShelvedBook}
 					  onDeleteShelvedBook={handleDeleteShelvedBook}
 					  onDeleteMemorialBook={handleDeleteReadingHistoryBook}
 					  onEditMemorialBook={handleEditReadingHistoryBook}
-					  onDeduplicateMemorialBooks={handleDeduplicateReadingHistory}
-					  onOpenTransitionModal={(task) => {
-						  setShowReadingPavilion(false);
-						  handleOpenReadingTransition(task);
-					  }}
 					  activeChild={activeChild}
 					  checkins={checkins}
 					  todayStr={getLocalDateKey(0)}
@@ -12000,16 +11503,14 @@ ${context}
 						  setReadingTaskForCheckin(task);
 						  setShowReadingQuickCheckin(true);
 					  }}
-					  onOpenSettingsToAddTask={() => {
-						  setShowReadingPavilion(false);
-						  setSettingsInitialTab('tasks');
-						  setShowSettings(true);
-					  }}
+                      onOpenSettingsToAddTask={() => handleOpenSettings('reading-new')}
 					  theme={theme}
-				  />
+                  />}
 
 				  {/* 【伴读书阁】极速伴读登记小窗 */}
-				  <ReadingCheckinModal
+                  {showReadingQuickCheckin && <ReadingCheckinModal
+                      today={readingToday}
+                      records={checkins[activeChild]?.[readingTaskForCheckin?.id] || {}}
 					  show={showReadingQuickCheckin}
 					  onClose={() => {
 						  setShowReadingQuickCheckin(false);
@@ -12017,27 +11518,14 @@ ${context}
 					  }}
 					  task={readingTaskForCheckin || activeReadingTasks[0]}
 					  onSaveProgress={handleSaveReadingProgress}
+                      onArchiveExisting={archiveExisting}
 					  onShelveBook={handleShelveBook}
 					  onOpenPavilion={() => {
 						  setShowReadingQuickCheckin(false);
-						  setShowReadingPavilion(true);
-					  }}
-					  onOpenTransitionModal={(task) => {
-						  setShowReadingQuickCheckin(false);
-						  handleOpenReadingTransition(task);
-					  }}
+                          openPavilion();
+                      }}
 					  theme={theme}
-				  />
-
-				  {/* 【伴读书阁】全本读完通关换书与接力小窗 */}
-				  <ReadingTransitionModal
-					  show={readingTransitionModal.show}
-					  onClose={() => setReadingTransitionModal({ show: false, data: null })}
-					  data={readingTransitionModal.data}
-					  onConfirmNextBook={handleSwitchNextBook}
-					  theme={theme}
-				  />
-
+                  />}
 				  {/* 【元气生活坊】习惯养成全景殿堂 */}
 				  <HabitPavilionModal
 					  show={showHabitPavilion}

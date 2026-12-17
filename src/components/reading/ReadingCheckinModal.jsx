@@ -1,297 +1,107 @@
-import React, { useState, useMemo } from 'react';
-import { BookOpen, Sparkles, XIcon, CheckCircle2, Trophy, Clock } from '../icons';
+import React, { useState, useRef } from 'react';
+import { BookOpen, XIcon, Trophy } from '../icons';
+import { bookTitle, isReadToday, needsArchiveReview, progressChange, readingAward, readingMeter } from '../../../shared/reading.js';
 
-/**
- * ReadingCheckinModal: 极速伴读登记小窗（未读快速记）
- * 支持 4 种弹性度量：页码 / 章节 / 时长 / 本数
- * 录入进度并支持选填精彩金句，读完时支持通关大奖结算
- */
-export const ReadingCheckinModal = ({
-  show,
-  onClose,
-  task,
-  onSaveProgress,
-  onOpenPavilion,
-  onShelveBook,
-  onOpenTransitionModal,
-  theme
-}) => {
-  const cfg = task?.readingConfig || {};
-  const mode = cfg.mode || 'pages'; // 'pages' | 'chapters' | 'duration' | 'count'
-  const total = cfg.totalPages || cfg.totalChapters || cfg.dailyTargetMinutes || cfg.targetCount || 100;
-  const currentBefore = cfg.currentProgress || 0;
+const prompts = { pages: '今天读到第几页？', chapters: '今天读完第几章？', duration: '这次阅读了多少分钟？', count: '这次读完了多少本？' };
 
-  // 根据当前度量类型初始化今日输入值
-  const [inputVal, setInputVal] = useState('');
+export function ReadingCheckinModal({ task, records, today, onClose, onSaveProgress, onShelveBook, onOpenPavilion, onArchiveExisting }) {
+  const [input, setInput] = useState('');
   const [note, setNote] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [finish, setFinish] = useState(false);
+  const submitted = useRef(false);
+  if (!task) return null;
 
-  // 当弹窗打开或 task 切换时，同步默认值
-  React.useEffect(() => {
-    if (show && task) {
-      if (mode === 'pages' || mode === 'chapters') {
-        setInputVal(currentBefore ? String(currentBefore) : '');
-      } else if (mode === 'duration') {
-        setInputVal(String(cfg.dailyTargetMinutes || 20));
-      } else {
-        setInputVal('1');
-      }
-      setNote('');
-      setIsSubmitting(false);
-    }
-  }, [show, task?.id, currentBefore, mode, cfg.dailyTargetMinutes]);
+  const cfg = task.readingConfig || {};
+  const { mode, total, cur, cumulative, unit } = readingMeter(cfg, records, today);
+  const { reward, overdue } = readingAward(task, today);
+  const { valid, increment, finished } = progressChange(task, input, finish);
+  const duration = mode === 'duration';
+  const additive = duration || mode === 'count';
+  const min = additive ? 1 : cur + 1;
+  const max = duration ? 1440 : mode === 'count' ? total - cur : total;
+  const preview = cur + (valid ? increment : 0);
+  const pct = Math.min(100, Math.floor(preview * 100 / total));
+  const checked = isReadToday(task, records, today);
+  const title = bookTitle(task);
 
-  // 解析新进度
-  const numVal = parseInt(inputVal, 10) || 0;
-  const newProgress = useMemo(() => {
-    if (mode === 'pages' || mode === 'chapters') {
-      return Math.max(0, numVal);
-    }
-    if (mode === 'duration' || mode === 'count') {
-      return currentBefore + numVal;
-    }
-    return currentBefore;
-  }, [mode, numVal, currentBefore]);
-
-  if (!show || !task) return null;
-
-  const progressPct = Math.min(100, Math.max(0, Math.round((newProgress / total) * 100)));
-  const isFinished = progressPct >= 100;
-  const increment = (mode === 'pages' || mode === 'chapters') ? Math.max(0, numVal - currentBefore) : numVal;
-
-  const handleSubmit = (e) => {
+  function submit(e) {
     e.preventDefault();
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-
-    const checkinData = {
-      taskId: task.id,
-      newProgress,
-      increment,
-      mode,
-      note: note.trim(),
-      isFinished,
-      grandReward: cfg.grandReward || 30
-    };
-
-    onSaveProgress(checkinData);
-    setIsSubmitting(false);
+    if (!valid || submitted.current) return;
+    submitted.current = true;
+    if (onSaveProgress({ snapshot: task, input, finish, note: note.trim() }) === false) {
+      submitted.current = false;
+      return;
+    }
     onClose();
-  };
+  }
 
-  const periodLabel = cfg.period === 'monthly' ? '月必读' : cfg.period === 'custom' ? '自选专栏' : '周必读';
-
-  if (!show || !task) return null;
+  function pause() {
+    const msg = '暂停《' + title + '》并移入待续书架？将保留已保存的进度 ' + cumulative + ' ' + unit + '。';
+    if (!window.confirm(msg + (input || note ? '本次未提交的内容不会保存。' : ''))) return;
+    if (onShelveBook(task) === false) return;
+    onClose();
+  }
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div 
-        className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-amber-200 overflow-hidden transform transition-all animate-in zoom-in-95 duration-200"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* 顶部标题栏 */}
-        <div 
-          className="bg-amber-600 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 px-6 py-4 text-white relative modal-header-theme"
-          style={{ backgroundColor: '#d97706', backgroundImage: 'linear-gradient(to right, #f59e0b, #f97316, #d97706)' }}
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <span className="text-2xl filter drop-shadow-xs">{cfg.coverEmoji || '📖'}</span>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-lg leading-tight truncate max-w-[200px]">
-                    {cfg.bookTitle || task.name}
-                  </h3>
-                  <span className="bg-white/20 text-white text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/30 shrink-0">
-                    {periodLabel}
-                  </span>
-                </div>
-                {cfg.author && <p className="text-xs text-amber-100 mt-0.5 font-medium">{cfg.author} 著</p>}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center text-white transition-colors"
-            >
-              <XIcon className="w-4 h-4" />
-            </button>
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-label="记录伴读" className="w-full max-w-md overflow-y-auto rounded-3xl bg-white text-slate-800 shadow-2xl" style={{maxHeight:'92dvh'}}>
+        <header className="flex items-center gap-3 bg-gradient-to-r from-amber-500 to-orange-600 px-5 py-4 text-white">
+          <span className="text-2xl">{cfg.coverEmoji || '📖'}</span>
+          <div className="min-w-0 flex-1">
+            <h3 className="break-words text-lg font-black">{title}</h3>
+            {cfg.author && <p className="text-xs">{cfg.author}</p>}
           </div>
-        </div>
-
-        {/* 表单内容 */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {/* 已通关提示横幅 */}
-          {(currentBefore >= total || cfg.needsNextBook) && (
-            <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 text-blue-900 rounded-2xl p-3 flex items-center justify-between gap-2.5">
-              <div className="text-xs">
-                <span className="font-bold block text-blue-950">🎉 本书已满贯通关！</span>
-                <span className="text-[11px] text-blue-700">若开启下一本新书请点击右侧；若需修正打卡进度，可直接在下方修改页数并保存。</span>
-              </div>
-              {onOpenTransitionModal && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenTransitionModal(task);
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shrink-0 shadow-xs active:scale-95 transition"
-                >
-                  换新书 🚀
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* 进度预览卡 */}
-          <div className="bg-gradient-to-br from-amber-50/70 to-orange-50/50 rounded-2xl p-4 border border-amber-200/80">
-            <div className="flex justify-between items-center text-xs text-slate-600 mb-2 font-bold">
-              <span className="flex items-center gap-1 text-amber-900">
-                <BookOpen className="w-3.5 h-3.5 text-amber-600" />
-                <span>当前进度: {currentBefore} / {total} {mode === 'chapters' ? '章' : mode === 'duration' ? '分钟' : mode === 'count' ? '本' : '页'}</span>
-              </span>
-              <span className="text-amber-700 font-black text-sm">{progressPct}%</span>
-            </div>
-
-            {/* 双色动态进度条 */}
-            <div className="w-full h-3 bg-amber-100/80 rounded-full overflow-hidden p-0.5 relative">
-              <div 
-                className="h-full bg-gradient-to-r from-amber-500 to-orange-500 rounded-full transition-all duration-300"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-
-            {/* 增量反馈小贴士 */}
-            <div className="flex justify-between text-[11px] text-slate-500 mt-2">
-              <span>{increment > 0 ? `本次推进 +${increment} ${mode === 'chapters' ? '章' : mode === 'duration' ? '分钟' : mode === 'count' ? '本' : '页'}` : '请输入今日阅读进度'}</span>
-              <span>剩余 {Math.max(0, total - newProgress)} {mode === 'chapters' ? '章' : mode === 'duration' ? '分钟' : '页'}</span>
-            </div>
+          <button type="button" aria-label="关闭" onClick={onClose} className="grid size-9 shrink-0 place-items-center rounded-full bg-white/20"><XIcon className="size-5" /></button>
+        </header>
+        {needsArchiveReview(task) ? (
+          <div className="space-y-4 p-5">
+            <h4 className="font-bold">请核对这本书的旧进度</h4>
+            <p className="text-sm leading-6">已记录 {cur} {unit}，目标为 {total} {unit}。确认已读完后可以直接归档，保留原有记录，不补发打卡或完读奖励。目标有误可到任务设置中调整。</p>
+            <button type="button" className="w-full rounded-xl bg-amber-400 p-3 font-bold text-amber-950" onClick={() => {
+              if (onArchiveExisting(task) !== false) onClose();
+            }}>确认已读完，只归档</button>
+            <button type="button" onClick={onClose} className="w-full py-2 text-sm">暂不处理</button>
           </div>
-
-          {/* 核心录入区域 */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-              <span>
-                {mode === 'pages' && '📖 今天读到第几页？'}
-                {mode === 'chapters' && '📑 今天读完第几章？'}
-                {mode === 'duration' && '⏱️ 今天阅读了多少分钟？'}
-                {mode === 'count' && '📚 今天阅读了多少本/篇？'}
-              </span>
-              {mode === 'pages' && currentBefore > 0 && (
-                <span className="text-[11px] text-amber-600 font-normal">上次记录到 P.{currentBefore}</span>
-              )}
-            </label>
-
-            <div className="relative flex items-center">
-              <input
-                type="number"
-                min="0"
-                max={mode === 'pages' || mode === 'chapters' ? total + 50 : 9999}
-                value={inputVal}
-                onChange={(e) => setInputVal(e.target.value)}
-                placeholder={mode === 'pages' ? `例如: ${currentBefore + 10}` : '输入数值'}
-                className="w-full text-center text-2xl font-black text-slate-800 py-3 px-4 rounded-2xl border-2 border-amber-300 focus:border-orange-500 focus:outline-none focus:ring-4 focus:ring-amber-200/50 bg-amber-50/20 transition-all"
-                autoFocus
-                required
-              />
-              <span className="absolute right-4 text-xs font-bold text-slate-400 pointer-events-none">
-                {mode === 'chapters' ? '章' : mode === 'duration' ? '分钟' : mode === 'count' ? '本' : '页'}
-              </span>
+        ) : <form onSubmit={submit} className="space-y-4 p-4 sm:p-6">
+          <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs font-semibold text-amber-900">
+            <div className="flex justify-between">
+              <span>{duration ? '今日阅读' : '阅读进度'} {preview} / {total} {unit}</span><span>{pct}%</span>
             </div>
-
-            {/* 时长模式快捷选择按钮 */}
-            {mode === 'duration' && (
-              <div className="flex gap-2 pt-1">
-                {[15, 20, 30, 45].map(mins => (
-                  <button
-                    key={mins}
-                    type="button"
-                    onClick={() => setInputVal(mins)}
-                    className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all border ${
-                      parseInt(inputVal, 10) === mins
-                        ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
-                    }`}
-                  >
-                    {mins}分
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 选填：今日金句与心得 */}
-          <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
-              <span>✍️ 摘录金句 / 今日小心得</span>
-              <span className="text-[10px] text-slate-400 font-normal">(选填，将珍藏至天工书阁)</span>
-            </label>
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="书里哪句话最打动你？写下来吧..."
-              className="w-full text-xs text-slate-800 py-2.5 px-3.5 rounded-xl border border-slate-200 focus:border-amber-400 focus:outline-none bg-slate-50/50 placeholder:text-slate-400"
-              maxLength={80}
-            />
-          </div>
-
-          {/* 100% 通关高光提示 */}
-          {isFinished && (
-            <div className="bg-gradient-to-r from-amber-400 to-yellow-500 text-amber-950 p-3 rounded-2xl shadow-md border border-amber-300 flex items-center gap-2.5 animate-bounce">
-              <Trophy className="w-6 h-6 text-white shrink-0 drop-shadow-xs" />
-              <div className="text-xs">
-                <span className="font-black block text-sm">🎉 达成 100% 满贯读完！</span>
-                <span>本次打卡将额外派发全书通关大奖 <b>+{cfg.grandReward || 30} 金元宝</b>！</span>
-              </div>
+            <div className="h-2 overflow-hidden rounded-full bg-amber-100">
+              <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500" style={{width: pct + '%'}} />
             </div>
-          )}
-
-          {/* 底部按钮栏 */}
-          <div className="pt-2 space-y-2.5">
-            <button
-              type="submit"
-              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-600 text-white font-black text-sm shadow-lg hover:shadow-xl active:scale-98 transition-all flex items-center justify-center gap-2"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>完成今日阅读打卡 (+{task.reward || 3} 金元宝)</span>
-            </button>
-
-            <div className="flex items-center justify-between pt-1">
-              {onShelveBook && !isFinished && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const title = cfg.bookTitle || task.name;
-                    const progressToSave = newProgress > 0 ? newProgress : currentBefore;
-                    if (window.confirm(`确定要为《${title}》插上书签暂存吗？\n当前进度（已读 ${progressToSave} 页）将被安全保存，不发通关奖，您可以换一本新书开始读。`)) {
-                      onClose();
-                      onShelveBook(task.id, progressToSave);
-                    }
-                  }}
-                  className="text-xs font-semibold text-slate-400 hover:text-amber-700 flex items-center gap-1 py-1 cursor-pointer transition-colors"
-                  title="暂存当前书目进度，腾出任务槽位换一本新书"
-                >
-                  <span>🔖 插上书签暂存换书</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  if (onOpenPavilion) onOpenPavilion();
-                }}
-                className="text-xs font-bold text-amber-700 hover:text-amber-800 hover:underline flex items-center gap-1 py-1 ml-auto cursor-pointer"
-              >
-                <span>📚 翻看「天工书阁」藏书楼与完整书架 ➔</span>
-              </button>
-            </div>
+            <p>{duration ? '累计已读 ' + cumulative + ' 分钟，达到每日目标后仍可继续阅读。' :
+              '已记录 ' + cur + ' ' + unit + (valid ? ' · 本次增加 ' + increment + ' ' + unit : '')}</p>
           </div>
-        </form>
+          <label className="block text-sm font-bold">{prompts[mode]}
+            <input type="number" inputMode="numeric" min={min} max={max} required autoFocus
+              value={input} onChange={e => setInput(e.target.value)} placeholder={min + ' – ' + max + ' ' + unit}
+              className="mt-2 w-full rounded-2xl border-2 border-amber-300 bg-white px-4 py-3 text-center text-xl font-bold focus:outline-amber-500" />
+          </label>
+          {input && !valid && <p role="alert" className="text-xs font-semibold text-rose-700">请输入 {min} 至 {max} 之间的整数。</p>}
+          {duration && <>
+            <div className="flex gap-2">{[15,20,30,45].map(m =>
+              <button type="button" key={m} className="min-h-10 flex-1 rounded-xl bg-amber-50 text-sm font-semibold text-amber-900" onClick={() => setInput(String(m))}>{m} 分</button>)}</div>
+            <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" className="size-5 accent-amber-600" checked={finish} onChange={e => setFinish(e.target.checked)} />这次已读完整本书</label>
+          </>}
+          <label className="block text-sm font-semibold">摘录金句或心得（选填）
+            <input type="text" maxLength={80} placeholder="记下打动你的一句话" value={note} onChange={e => setNote(e.target.value)}
+              className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-normal focus:outline-amber-500" />
+          </label>
+          {finished && <p className="flex items-center gap-2 rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-900">
+            <Trophy className="size-5" />{overdue ? '逾期' : '按期'}完读{reward ? '奖励 +' + reward + ' 金元宝' : ' · 无额外奖励'}
+          </p>}
+          <p className="text-xs text-slate-600">{checked ? '今天已记录，更新进度不会重复发放打卡奖励。' : '今日首次打卡 +' + (task.reward ?? 3) + ' 金元宝，+3 星星'}</p>
+          <button type="submit" disabled={!valid} className="w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-sm font-black text-white shadow-md disabled:opacity-50">
+            {finished ? '确认完读并收入藏书架' : checked ? '更新阅读进度' : '完成今日阅读打卡'}
+          </button>
+          <div className="flex justify-between text-sm font-semibold">
+            <button type="button" onClick={pause} className="min-h-10 text-slate-600">暂停阅读</button>
+            <button type="button" onClick={onOpenPavilion} className="flex min-h-10 items-center gap-1 text-amber-800"><BookOpen className="size-4" />天工书阁</button>
+          </div>
+        </form>}
       </div>
     </div>
   );
-};
-
+}
 export default ReadingCheckinModal;

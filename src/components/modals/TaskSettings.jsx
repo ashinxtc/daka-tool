@@ -1,3 +1,4 @@
+import { bookTitle, readingStatus } from '../../../shared/reading.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Plus, Target } from '../icons';
 import { COLOR_PALETTES } from '../../data/themes';
@@ -8,12 +9,14 @@ const frequencyLabels = Object.fromEntries(TASK_FREQUENCIES);
 
 function isCompleted(task, records) {
     const freq = getTaskFrequency(task);
+    if (freq === 'reading') return readingStatus(task) === 'finished';
     if (freq === 'daily_must' || freq === 'weekly_optional' || freq === 'habit') return !!task.earlyCompleted;
     return Object.keys(records[task.id] || {}).length >= (task.targetCount || 0);
 }
 
 function taskDescription(task) {
     const freq = getTaskFrequency(task);
+    if (freq === 'reading') return '伴读 · ' + (task.readingConfig?.author || '在读');
     if (freq === 'weekly_optional') return `每周选做 ${task.weeklyTargetCount ?? 3} 次`;
     if (freq === 'count') return `累计 ${task.targetCount ?? 0} 次`;
     return frequencyLabels[freq];
@@ -52,14 +55,15 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
 
     const matchesFilter = task => {
         const query = search.trim().toLowerCase();
-        return (!query || [task.name, task.targetGoal].some(text => text?.toLowerCase().includes(query))) &&
+        const fields = getTaskFrequency(task) === 'reading' ? [bookTitle(task), task.readingConfig?.author] : [task.name, task.targetGoal];
+        return (!query || fields.some(text => text?.toLowerCase().includes(query))) &&
             (!frequency || getTaskFrequency(task) === frequency);
     };
 
     function saveTask(fields) {
         const next = { ...editedTask, ...fields };
         const id = editedTask ? editedTask.id : addTask(fields);
-        if (editedTask && Object.keys(fields).length) updateTask(id, fields);
+        if (!id || (editedTask && Object.keys(fields).length && updateTask(id, fields) === false)) return;
         if (isCompleted({ ...next, id }, records)) setShowCompleted(true);
         if (!editedTask || !matchesFilter(next)) {
             setSearch('');
@@ -71,7 +75,7 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
 
     if (editorOpen) {
         const subject = editedTask?.linkedSubject;
-        return <TaskEditor task={editedTask} theme={theme} onSave={saveTask}
+        return <TaskEditor readingOnly={editor.reading} task={editedTask} theme={theme} onSave={saveTask}
             onCancel={() => {
                 setEditor(null);
                 requestAnimationFrame(() => addButtonRef.current?.focus());
@@ -80,19 +84,30 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
                 progress={curriculumProgress?.[subject]} onVerify={verifyCurriculum} />} />;
     }
 
-    const visible = tasks.filter(matchesFilter);
+    const managed = tasks.filter(t => !t.readingConfig?.shelfRemoved);
+    const visible = managed.filter(matchesFilter);
     const completed = visible.filter(task => isCompleted(task, records));
-    const ongoing = visible.filter(task => !isCompleted(task, records));
+    const paused = visible.filter(task => getTaskFrequency(task) === 'reading' && readingStatus(task) === 'paused');
+    const ongoing = visible.filter(task => !isCompleted(task, records) && (getTaskFrequency(task) !== 'reading' || readingStatus(task) === 'active'));
+
     if (saved) ongoing.sort((a, b) => Number(b.id === saved.id) - Number(a.id === saved.id));
 
     const renderRow = task => {
+        const reading = getTaskFrequency(task) === 'reading';
+        if (reading && readingStatus(task) !== 'active') {
+            const finished = readingStatus(task) === 'finished';
+            return <li key={task.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-3 text-sm">
+                <span className="break-words font-semibold text-slate-800">{bookTitle(task)}</span>
+                <span className="text-xs text-slate-600">{finished ? '已完读' : '已暂停'} · 天工书阁</span>
+            </li>;
+        }
         const highlighted = saved?.id === task.id;
         return <li key={task.id}>
             <button type="button" ref={highlighted ? savedRowRef : null}
                 onClick={() => { setSaved(null); setEditor({ taskId: task.id }); }}
                 className={`group flex min-h-14 w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left ${focusClass} ${highlighted ? `${theme.border} ${theme.lightBg}` : 'border-slate-200 bg-slate-50/70 hover:border-slate-300'}`}>
                 <span className="min-w-0 flex-1">
-                    <span className="block break-words text-sm font-semibold text-slate-900">{task.name}</span>
+                    <span className="block break-words text-sm font-semibold text-slate-900">{reading ? bookTitle(task) : task.name}</span>
                     <span className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-600">
                         <span>{taskDescription(task)}</span>
                         {task.reward !== undefined && <span>{task.reward === 0 ? '无基础奖励' : `${task.reward} 金元宝/次`}</span>}
@@ -107,12 +122,18 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
             <div className="min-w-0">
                 <h3 id="task-settings-title" className="flex items-center gap-2 text-base font-bold text-slate-800"><Target aria-hidden="true" className={`size-5 ${theme.primary}`} />任务管理</h3>
-                <p className="mt-1 break-words text-sm text-slate-600">{child} · {tasks.length} 项任务</p>
+                <p className="mt-1 break-words text-sm text-slate-600">{child} · {managed.length} 项任务</p>
             </div>
+            <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => { setSaved(null); setEditor({create:true, reading:true}); }}
+                className={`inline-flex min-h-11 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-3 text-sm font-semibold text-amber-900 ${focusClass}`}>
+                <Plus className="size-4" aria-hidden="true" />新增书目
+            </button>
             <button type="button" ref={addButtonRef} onClick={() => { setSaved(null); setEditor({ create: true }); }}
                 className={`inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-semibold text-white shadow-xs ${theme.primaryBg} ${theme.primaryBgHover} ${focusClass}`}>
                 <Plus className="size-4" aria-hidden="true" />新增任务
             </button>
+            </div>
         </header>
 
         {saved && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800">{saved.message}</p>}
@@ -131,6 +152,10 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
         {visible.length === 0 && <p className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-sm text-slate-600">
             {tasks.length ? '没有符合条件的任务' : '还没有任务。点击「新增任务」开始。'}
         </p>}
+        {paused.length > 0 && <details className="rounded-xl border border-slate-200 bg-white">
+            <summary className="cursor-pointer p-3 text-sm font-semibold text-slate-700">已暂停（{paused.length}）</summary>
+            <ul className="grid gap-2 p-3">{paused.map(renderRow)}</ul>
+        </details>}
         {completed.length > 0 && <details open={showCompleted} onToggle={event => setShowCompleted(event.currentTarget.open)}
             className="group/completed rounded-xl border border-slate-200 bg-white">
             <summary className={`flex min-h-11 cursor-pointer list-none items-center justify-between rounded-xl px-3 text-sm font-semibold text-slate-700 [&::-webkit-details-marker]:hidden ${focusClass}`}>

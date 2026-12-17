@@ -1,6 +1,7 @@
 // Production's sync-code/KV protocol. Its original, unprefixed Durable Objects
 // are archives. Only the new per-family claim journal may be opened here.
 import {AccessError} from './server/family-access.js';
+import {reconcileReading} from './server/reading-sync.js';
 import {readClaimAction,identifyLinked,applyClaimAction} from './server/family-claims.js';
 import {readSnapshot,writeSnapshot,deleteSnapshot} from './server/sync-family.js';
 import {CLAIMS_KEY,CLAIMS_PROTOCOL,claimKey,isClaimKey,omitClaimMembers,readClaims} from './shared/gold-claims.js';
@@ -143,6 +144,7 @@ export class SyncFamily {
         if(!data || typeof data!=='object' || Array.isArray(data))return fail(400,'INVALID_DATA','同步数据必须是对象。');
         const old=raw?JSON.parse(raw):null;
         const removed=validateProfiles(old,data,url.searchParams.get('forceWipe'));
+        if(!url.searchParams.get('forceWipe'))reconcileReading(old,data);
         if(!old && head && head.expires>Date.now())return fail(409,'RETRY_SYNC','尚未确认家庭状态，请稍后重试。');
         const current=state && old?omitClaimMembers(state,removed):null;
         let ts=typeof data._syncTs==='number'?data._syncTs:Date.now();

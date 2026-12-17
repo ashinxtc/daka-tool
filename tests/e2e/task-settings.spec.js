@@ -7,7 +7,7 @@ const readingTask = {
     readingConfig: { isReading: true, bookTitle: '旧书', mode: 'pages', totalPages: 120, currentProgress: 36, notes: ['已有笔记'] },
 };
 
-async function openApp(page, { date = today, extra = {} } = {}) {
+async function openApp(page, { date = today, extra = {}, settings = true } = {}) {
     await page.route('**/*', route => {
         const url = new URL(route.request().url());
         return url.hostname === '127.0.0.1' && !url.pathname.startsWith('/api/') ? route.continue() : route.abort();
@@ -31,8 +31,86 @@ async function openApp(page, { date = today, extra = {} } = {}) {
         for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, JSON.stringify(value));
     }, { child, readingTask, date, extra });
     await page.goto('/');
-    await openSettings(page);
+    if (settings) await openSettings(page);
 }
+
+test('reading finishes once, archives, and starts a separate book from an empty collapsed track', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await openApp(page, { settings:false, extra:{
+        app_checkins_v2:{[child]:{}},
+        app_gamification_config_v1:{firstBloodEnabled:false,timeRewardEnabled:false},
+        app_tasks_v2:{[child]:[{...readingTask,readingConfig:{...readingTask.readingConfig,
+            currentProgress:198,totalPages:200,deadlineDate:'2026-11-15',overdueGrandReward:12}}]}
+    }});
+    const section=page.getByRole('region',{name:'伴读书阁专栏'});
+    const dialog=page.getByRole('dialog',{name:'记录伴读'});
+    await section.getByRole('button',{name:'收起在读书目'}).click();
+    await section.getByRole('button',{name:/天工书阁/}).click();
+    await expect(page.getByText('天工书阁 · 伴读与藏书殿堂',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'返回首页',exact:true}).click();
+    await section.getByRole('button',{name:'展开在读书目'}).click();
+    await page.getByRole('button',{name:'记录今日阅读进度'}).click();
+    const input=dialog.getByRole('spinbutton');
+    await input.fill('198');
+    await expect(dialog.locator('[type=submit]')).toBeDisabled();
+    await input.fill('199');
+    await expect(dialog).toContainText('99%');
+    await expect(dialog.getByText(/确认完读/)).toHaveCount(0);
+    await input.fill('200');
+    await expect(dialog).toContainText('逾期完读奖励 +12');
+    await dialog.getByRole('textbox').fill('新摘录');
+    await dialog.getByRole('button',{name:'确认完读并收入藏书架'}).click();
+    await expect(page.getByRole('article',{name:'旧书'})).toHaveCount(0);
+    await expect(section).toContainText('暂无在读书目');
+    await expect(page.getByText(/开启新书伴读之旅/)).toHaveCount(0);
+    await section.getByRole('button',{name:'查看藏书'}).click();
+    await expect(page.locator('.reading-shelf-book')).toHaveCount(1);
+    await expect(page.locator('.reading-shelf-book')).toContainText('旧书');
+    await page.reload();
+    await section.getByRole('button',{name:'新增书目'}).click();
+    const form=page.getByRole('form',{name:'新增书目'});
+    await form.getByLabel('书名',{exact:true}).fill('小王子');
+    await form.getByRole('button',{name:'加入在读书目'}).click();
+    await expect(section).toContainText('今日已读 0/1');
+    await expect(page.getByRole('article',{name:'小王子'})).toContainText('0 / 180 页');
+    const [old,added]=await tasksInStorage(page);
+    expect(old.readingConfig.status).toBe('finished');
+    expect(added.id).not.toBe(old.id);
+    expect(added.readingConfig).toMatchObject({bookTitle:'小王子',currentProgress:0,notes:[],status:'active'});
+    const result=await page.evaluate(child=>{
+        const get=k=>JSON.parse(window.storage.getItem(k));
+        return {history:get('app_reading_history_v1')[child],ledger:get('app_wheel_history'),checkins:get('app_checkins_v2')[child]};
+    },child);
+    expect(result.history).toHaveLength(1);
+    expect(result.history[0].quotes).toEqual(['已有笔记',{date:today,text:'新摘录',progress:200}]);
+    expect(Object.keys(result.checkins)).toEqual(['book']);
+    expect(Object.entries(result.ledger).filter(([k])=>k.includes('READING_GRAND'))).toEqual([[child+'-READING_GRAND-book_book',12]]);
+    expect(result.ledger[child+'-TASK-book-'+today]).toBe(2);
+    await openSettings(page);
+    const list=page.getByRole('list',{name:'进行中的任务'});
+    await expect(list).toContainText('小王子');
+    await expect(list).not.toContainText('旧书');
+    expect(errors).toEqual([]);
+});
+
+test('reading pause and resume during a sync refresh never replace another active book',async({page})=>{
+    const other={...readingTask,id:'another',readingConfig:{...readingTask.readingConfig,bookTitle:'另一本书',currentProgress:68}};
+    await openApp(page,{settings:false,extra:{app_tasks_v2:{[child]:[readingTask,other]}}});
+    await page.getByRole('article',{name:'另一本书'}).getByRole('button').click();
+    page.on('dialog',d=>d.accept());
+    await page.getByRole('button',{name:'暂停阅读'}).click();
+    await expect(page.getByRole('article',{name:'另一本书'})).toHaveCount(0);
+    await page.getByRole('region',{name:'伴读书阁专栏'}).getByRole('button',{name:/天工书阁/}).click();
+    await page.getByRole('button',{name:/待续书架/}).click();
+    await page.evaluate(()=>{window._syncReloading=true;});
+    await page.getByRole('button',{name:/取回继续读/}).click();
+    await page.reload();
+    await expect(page.getByRole('article',{name:'另一本书'})).toContainText('68 / 120 页');
+    await expect(page.getByRole('article',{name:'旧书'})).toContainText('36 / 120 页');
+    const paused=await page.evaluate(child=>JSON.parse(window.storage.getItem('app_reading_shelved_v1'))[child],child);
+    expect(paused).toEqual([]);
+});
 
 async function openSettings(page) {
     await page.getByRole('button', { name: '添加 / 调整任务与目标' }).click();
@@ -83,14 +161,14 @@ test('weekly task saves once with advanced options and zero reward, then edits w
 
 test('legacy reading edits keep progress and check-ins; abandoning a draft makes no change', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: /旧版伴读/ }).click();
+    await page.getByRole('button', { name: /旧书/ }).click();
     const form = page.getByRole('form', { name: '编辑任务' });
     await expect(form.getByLabel('打卡方式')).toHaveValue('reading');
     await form.getByLabel('全书总页数').fill('150');
     await form.getByRole('button', { name: '取消' }).click();
     expect((await tasksInStorage(page))[0].readingConfig).toMatchObject(readingTask.readingConfig);
 
-    await page.getByRole('button', { name: /旧版伴读/ }).click();
+    await page.getByRole('button', { name: /旧书/ }).click();
     await form.getByLabel('全书总页数').fill('150');
     await page.evaluate(async child => {
         const { commitDurable } = await import('/src/utils/storage.js');
@@ -102,6 +180,8 @@ test('legacy reading edits keep progress and check-ins; abandoning a draft makes
     await expect.poll(async () => (await tasksInStorage(page))[0].readingConfig.totalPages).toBe(150);
     const unchanged = (await tasksInStorage(page))[0];
     expect(unchanged).toMatchObject({ id: 'book', readingConfig: { currentProgress: 43, notes: ['已有笔记'] } });
+    expect(unchanged.name).toBe('旧书');
+    expect(unchanged.readingConfig.bookTitle).toBe('旧书');
     expect(unchanged.frequencyType).toBeUndefined();
     const records = await page.evaluate(child => JSON.parse(window.storage.getItem('app_checkins_v2'))[child], child);
     expect(records.book[today]).toBe(15);

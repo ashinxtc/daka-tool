@@ -1,3 +1,4 @@
+import { bookTitle, readingAward, readingStatus, readingMeter } from '../../../shared/reading.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Target } from '../icons';
 import { dateObjToLocalKey, getLocalDateKey } from '../../utils/date';
@@ -147,8 +148,11 @@ function changedFields(before, after) {
     return Object.fromEntries(Object.entries(after).filter(([key, value]) => !Object.is(before[key], value)));
 }
 
-export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, curriculum }) {
-    const [initial] = useState(() => task || createDraft());
+export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, curriculum, readingOnly = false }) {
+    const [initial] = useState(() => {
+        if (task) return getTaskFrequency(task) === 'reading' ? { ...task, name: bookTitle(task) } : task;
+        return readingOnly ? changeFrequency({ ...createDraft(), reward: 3 }, 'reading') : createDraft();
+    });
     const [draft, setDraft] = useState(initial);
     const [error, setError] = useState('');
     const titleRef = useRef(null);
@@ -188,18 +192,37 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
         }
 
         const next = { ...draft, name };
-        if (!task) {
-            if (freq === 'reading') {
-                next.readingConfig = {
-                    ...readingDefaults, currentProgress: 0, notes: [], ...reading, bookTitle: reading.bookTitle?.trim() || name,
-                };
+        if (freq === 'reading') {
+            if (task && (readingStatus(task) !== 'active' || bookTitle(task) !== bookTitle(initial))) {
+                setError('书目状态已变化，请返回任务列表重新打开。');
+                return;
             }
+            const config = { ...(!task && { ...readingDefaults, currentProgress: 0, notes: [] }),
+                ...reading, isReading: true, bookTitle: name };
+            const progress = task?.readingConfig?.currentProgress || 0;
+            if (progress > 0 && readingMode(config) !== readingMode(task.readingConfig)) {
+                setError('已有阅读记录，不能直接更换进度单位。请为新的计划新增书目。');
+                return;
+            }
+            if (progress > 0 && config.mode !== 'duration' && readingMeter(config).total <= progress) {
+                setError('新目标要大于当前进度。完读请在伴读专栏中确认。');
+                return;
+            }
+            if (datesChanged || reading.period !== initial.readingConfig?.period) {
+                config.startDate = draft.startDate || getLocalDateKey(0);
+                config.deadlineDate = readingAward({ ...next, readingConfig: { ...config, deadlineDate: null } }, getLocalDateKey(0)).deadline;
+            }
+            next.readingConfig = config;
+            if (!task) next.targetCount = 0;
+        }
+        if (!task) {
             onSave(next);
             return;
         }
 
         // Keep live fields such as reading progress that may have arrived while the form was open.
         const patch = changedFields(initial, next);
+        if (freq === 'reading') patch.name = name;
         for (const key of ['readingConfig', 'habitConfig']) {
             if (!patch[key]) continue;
             const changes = changedFields(initial[key] || {}, patch[key]);
@@ -214,16 +237,17 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
             <header className="border-b border-slate-100 pb-3">
                 <h3 id="task-editor-title" ref={titleRef} tabIndex={-1} className="flex items-center gap-2 text-base font-bold text-slate-800 outline-none">
                     <Target aria-hidden="true" className={`size-5 ${theme.primary}`} />
-                    {task ? '编辑任务' : '新增任务'}
+                    {task ? '编辑任务' : readingOnly ? '新增书目' : '新增任务'}
                 </h3>
             </header>
 
-            <Field label="任务名称">
+            <Field label={freq === 'reading' ? (reading.mode === 'count' ? '阅读计划名称' : '书名') : '任务名称'}>
                 <input className={fieldClass} required ref={nameRef} type="text" autoComplete="off" value={draft.name ?? ''}
-                    placeholder="例如 数学口算" onChange={event => set('name', event.target.value)} />
+                    placeholder={freq === 'reading' ? '例如 海底两万里' : '例如 数学口算'} onChange={event => set('name', event.target.value)} />
             </Field>
-            <SelectField label="打卡方式" value={freq} options={TASK_FREQUENCIES}
-                onChange={value => setDraft(prev => changeFrequency(prev, value))} />
+            {freq === 'reading' && <Field label="作者（选填）"><input className={fieldClass} value={reading.author || ''} onChange={event => setReading('author', event.target.value)} /></Field>}
+            {!readingOnly && <SelectField label="打卡方式" value={freq} options={TASK_FREQUENCIES}
+                onChange={value => setDraft(prev => changeFrequency(prev, value))} />}
 
             <div className="grid gap-3 min-[370px]:grid-cols-2">
                 {freq === 'count' && <NumberField label="目标总次数" min={task && (initial.targetCount ?? 0) === 0 ? 0 : 1}
@@ -253,16 +277,19 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
                         <Field label="计量单位"><input className={fieldClass} value={habit.unit ?? '次'} onChange={event => setHabit('unit', event.target.value)} /></Field>
                     </>}
                 </>}
-                <NumberField label="每次奖励（金元宝）" min={Math.min(0, initial.reward ?? 0)}
+                <NumberField label={freq === 'reading' ? '每日首次打卡奖励（金元宝）' : '每次奖励（金元宝）'} min={Math.min(0, initial.reward ?? 0)}
                     value={reward} onChange={setNumber('reward')} />
             </div>
             {freq === 'daily_must' && <Checkbox checked={draft.holidayExempt} onChange={value => set('holidayExempt', value)}>节假日免打卡</Checkbox>}
 
             <div className={`rounded-xl border px-4 py-3 text-sm text-slate-800 ${theme.lightBg} ${theme.lightBorder}`} aria-label="规则预览">
                 <p className="font-semibold">规则预览</p>
-                <p className="mt-1 break-words">{describeRule(draft)} · {reward === 0 ? '无基础奖励' : `每次 ${reward} 金元宝`}</p>
+                <p className="mt-1">{describeRule(draft)} · {reward === 0 ? '无基础奖励' : (freq === 'reading' ? '每日首次 ' : '每次 ') + reward + ' 金元宝'}</p>
                 <p className="mt-1 text-xs text-slate-600">
-                    {draft.startDate || '立即开始'} {draft.deadline ? `至 ${draft.deadline}` : ' · 不限截止日期'}
+                    {draft.startDate || '立即开始'} {freq === 'reading' ? '至 ' + readingAward({ ...draft, readingConfig: { ...reading,
+                        startDate: draft.startDate, deadlineDate: draft.startDate === initial.startDate && draft.deadline === initial.deadline && reading.period === initial.readingConfig?.period ? reading.deadlineDate : null }
+                    }, getLocalDateKey(0)).deadline + ' · 按期完读 +' + (reading.grandReward ?? 30) + '，逾期 +' + (reading.overdueGrandReward ?? 20)
+                        : draft.deadline ? '至 ' + draft.deadline : ' · 不限截止日期'}
                 </p>
             </div>
 
@@ -270,14 +297,14 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
                 <Field label="目标说明（选填）"><input className={fieldClass} value={draft.targetGoal ?? ''} onChange={event => set('targetGoal', event.target.value)} /></Field>
                 <div className={gridClass}>
                     <Field label="开始日期"><input className={fieldClass} type="date" value={draft.startDate ?? ''} onChange={event => set('startDate', event.target.value)} /></Field>
-                    <Field label="截止日期"><input className={fieldClass} type="date" value={draft.deadline ?? ''} onChange={event => set('deadline', event.target.value)} /></Field>
+                    {(freq !== 'reading' || reading.period === 'custom') && <Field label="截止日期"><input className={fieldClass} type="date" value={draft.deadline ?? ''} onChange={event => set('deadline', event.target.value)} /></Field>}
                 </div>
             </Options>
             <Options title="奖励与其他设置">
                 {freq === 'daily_must' && <NumberField label="每周达标比例（%）" max={100} value={draft.dailyCompletionThresholdPercent ?? 80} onChange={setNumber('dailyCompletionThresholdPercent')} />}
                 {freq === 'weekly_optional' && <NumberField label="超额每次加奖比例（%）" max={100} value={draft.weeklyExtraPercentPerExtra ?? 10} onChange={setNumber('weeklyExtraPercentPerExtra')} />}
 
-                {freq !== 'habit' && <NumberField label="完赛奖励（金元宝）" min={Math.min(0, initial.completedReward ?? 0)} value={draft.completedReward ?? (task ? 0 : 20)} onChange={setNumber('completedReward')} />}
+                {freq !== 'habit' && freq !== 'reading' && <NumberField label="完赛奖励（金元宝）" min={Math.min(0, initial.completedReward ?? 0)} value={draft.completedReward ?? (task ? 0 : 20)} onChange={setNumber('completedReward')} />}
                 <SelectField label="打卡即时奖励" value={draft.onCheckinReward || ''} onChange={value => set('onCheckinReward', value)}
                     options={[[ '', '无'], ['wheel_gold', '金币转盘'], ['wheel_xp', '经验转盘']]} />
                 <SelectField label="准时打卡抽卡" value={draft.timeRewardOption || 'default'} onChange={value => setDraft(prev => ({ ...prev, timeRewardOption: value, ...(value === 'custom' && !prev.timeRewardDeadline ? { timeRewardDeadline: '09:00' } : {}) }))}
@@ -301,8 +328,6 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
                 </Options>}
 
                 {freq === 'reading' && <Options title="书籍资料与完读奖励">
-                    <Field label="书名"><input className={fieldClass} value={reading.bookTitle || ''} placeholder={draft.name || '默认使用任务名称'} onChange={event => setReading('bookTitle', event.target.value)} /></Field>
-                    <Field label="作者（选填）"><input className={fieldClass} value={reading.author || ''} onChange={event => setReading('author', event.target.value)} /></Field>
                     <SelectField label="书本徽章" value={reading.coverEmoji || '📖'} onChange={value => setReading('coverEmoji', value)}
                         options={[...new Set(['📖', '📚', '🏰', '🚀', '🦁', '🧙‍♂️', '🔬', '🌱', '⛵', '🐱', reading.coverEmoji].filter(Boolean))].map(icon => [icon, icon])} />
                     <SelectField label="周期安排" value={reading.period || 'weekly'} onChange={value => setReading('period', value)}
@@ -338,7 +363,7 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
             <div className="flex gap-3">
                 <button type="button" onClick={onCancel} className={`min-h-11 rounded-xl border border-slate-300 px-5 text-sm font-semibold text-slate-700 hover:bg-slate-50 ${focusClass}`}>取消</button>
                 <button type="submit" className={`min-h-11 flex-1 rounded-full px-4 text-sm font-semibold text-white shadow-xs ${theme.primaryBg} ${theme.primaryBgHover} ${focusClass}`}>
-                    {task ? '保存修改' : '保存任务'}
+                    {task ? '保存修改' : readingOnly ? '加入在读书目' : '保存任务'}
                 </button>
             </div>
         </footer>

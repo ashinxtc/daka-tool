@@ -1,10 +1,16 @@
+import { bookTitle, readingMeter, readingAward, isReadToday, isReading } from '../../../shared/reading.js';
+
+function archivedAmount(b) {
+  if (b.mode && b.mode !== 'pages') return b.currentProgress ?? (b.mode === 'chapters' ? b.totalChapters : null);
+  return b.totalPages ?? b.pages ?? null;
+}
 import React, { useState } from 'react';
 import { BookOpen, Trophy, Sparkles, XIcon, Plus, Calendar, Clock, CheckCircle2, Trash2 } from '../icons';
 
 /**
  * ReadingPavilionModal: 天工书阁 · 万卷藏书与伴读殿堂
  * - 在读书目卡片流 (支持多书并发：周必读 + 月必读)
- * - 黄金虚拟书架 (陈列已通关的书籍与读书纪念册，支持编辑/清理重复/管理)
+ * - 黄金虚拟书架 (陈列已通关的书籍与读书纪念册，支持编辑/管理)
  * - 待续书架 (插书签暂存的书目，支持取回与移除)
  * - 阅读修养统计面板
  */
@@ -18,8 +24,8 @@ export const ReadingPavilionModal = ({
   onDeleteShelvedBook,
   onDeleteMemorialBook,
   onEditMemorialBook,
-  onDeduplicateMemorialBooks,
-  onOpenTransitionModal,
+  initialTab = 'current',
+  allTasks = [],
   activeChild,
   checkins = {},
   todayStr,
@@ -27,7 +33,7 @@ export const ReadingPavilionModal = ({
   onOpenSettingsToAddTask,
   theme
 }) => {
-  const [tab, setTab] = useState('current'); // 'current' | 'shelf' | 'shelved' | 'stats'
+  const [tab, setTab] = useState(initialTab); // 'current' | 'shelf' | 'shelved' | 'stats'
   const [selectedMemorialBook, setSelectedMemorialBook] = useState(null);
   const [isManagingShelf, setIsManagingShelf] = useState(false);
   const [editingMemorialBook, setEditingMemorialBook] = useState(null);
@@ -49,7 +55,10 @@ export const ReadingPavilionModal = ({
   
   // 累计阅读统计
   const totalBooksCompleted = childHistory.length;
-  const totalPagesRead = childHistory.reduce((sum, b) => sum + (b.totalPages || b.pages || 0), 0);
+  const totalPagesRead = childHistory.filter(b => !b.mode || b.mode === 'pages').reduce((sum, b) => sum + (Number(archivedAmount(b)) || 0), 0);
+  const legacy = allTasks.filter(t => isReading(t) && !t.readingConfig?.readingId &&
+    ((t.name !== bookTitle(t) && t.readingConfig?.lastFinishedBook) ||
+      (t.readingConfig?.needsNextBook && !childHistory.some(b => b.taskId === t.id) && !childShelved.some(b => b.taskId === t.id))));
   const totalNotesCollected = childHistory.reduce((sum, b) => sum + (Array.isArray(b.quotes) ? b.quotes.length : (b.note ? 1 : 0)), 0);
 
   const handleStartEdit = (book) => {
@@ -61,7 +70,7 @@ export const ReadingPavilionModal = ({
       bookTitle: book.bookTitle || book.title || '',
       author: book.author || '',
       coverEmoji: book.coverEmoji || '📖',
-      totalPages: book.totalPages || book.pages || 100,
+      totalPages: archivedAmount(book) ?? '',
       completedDate: book.completedDate || todayStr || '',
       note: noteContent
     });
@@ -76,11 +85,12 @@ export const ReadingPavilionModal = ({
     }
     
     const lines = editForm.note.split('\n').map(l => l.trim()).filter(Boolean);
-    const updatedQuotes = lines.map(line => ({
-      text: line,
-      date: editForm.completedDate || todayStr,
-      progress: parseInt(editForm.totalPages, 10) || 100
-    }));
+    const amount = Number(editForm.totalPages) || null;
+    const updatedQuotes = lines.map((line, i) => {
+      const old = editingMemorialBook.quotes?.[i];
+      return old && typeof old === 'object' ? { ...old, text: line } :
+        { text: line, date: editForm.completedDate || todayStr, progress: amount };
+    });
 
     const updatedBook = {
       ...editingMemorialBook,
@@ -88,11 +98,12 @@ export const ReadingPavilionModal = ({
       title: trimmedTitle,
       author: editForm.author.trim(),
       coverEmoji: editForm.coverEmoji || '📖',
-      totalPages: parseInt(editForm.totalPages, 10) || 100,
-      pages: parseInt(editForm.totalPages, 10) || 100,
+      currentProgress: amount,
+      ...(!editingMemorialBook.mode || editingMemorialBook.mode === 'pages' ? { totalPages: amount, pages: amount } :
+        editingMemorialBook.mode === 'chapters' ? { totalChapters: amount } : {}),
       completedDate: editForm.completedDate,
       note: lines.join('\n'),
-      quotes: updatedQuotes.length > 0 ? updatedQuotes : (editingMemorialBook.quotes || [])
+      quotes: updatedQuotes
     };
 
     onEditMemorialBook(updatedBook);
@@ -121,7 +132,7 @@ export const ReadingPavilionModal = ({
       >
         {/* 顶部标题区 */}
         <div 
-          className="bg-amber-700 bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 px-6 py-4 text-white relative shrink-0 modal-header-theme"
+          className="bg-amber-700 bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 px-3 sm:px-6 py-4 text-white relative shrink-0 modal-header-theme"
           style={{ backgroundColor: '#b45309', backgroundImage: 'linear-gradient(to right, #d97706, #ea580c, #b45309)' }}
         >
           <div className="flex items-center justify-between">
@@ -130,9 +141,9 @@ export const ReadingPavilionModal = ({
                 📚
               </div>
               <div>
-                <h2 className="font-black text-xl leading-tight flex items-center gap-2">
+                <h2 className="font-black text-base sm:text-xl leading-tight flex items-center gap-2">
                   <span>天工书阁 · 伴读与藏书殿堂</span>
-                  <span className="text-[11px] bg-amber-400 text-amber-950 px-2.5 py-0.5 rounded-full font-bold shadow-xs">
+                  <span className="hidden sm:inline text-[11px] bg-amber-400 text-amber-950 px-2.5 py-0.5 rounded-full font-bold shadow-xs">
                     {activeChild}的私享书斋
                   </span>
                 </h2>
@@ -142,18 +153,18 @@ export const ReadingPavilionModal = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-9 h-9 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center text-white transition-colors"
+              className="w-9 h-9 shrink-0 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center text-white transition-colors"
             >
               <XIcon className="w-5 h-5" />
             </button>
           </div>
 
           {/* 切换 Tab */}
-          <div className="flex gap-2 mt-4 pt-1 border-t border-white/20 flex-wrap">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 mt-3 pt-2 border-t border-white/20">
             <button
               type="button"
               onClick={() => setTab('current')}
-              className={`px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
+              className={`px-1 sm:px-4 min-h-10 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${
                 tab === 'current'
                   ? 'bg-white text-amber-900 shadow-md scale-105'
                   : 'bg-white/10 hover:bg-white/20 text-white'
@@ -164,18 +175,18 @@ export const ReadingPavilionModal = ({
             <button
               type="button"
               onClick={() => setTab('shelf')}
-              className={`px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
+              className={`px-1 sm:px-4 min-h-10 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${
                 tab === 'shelf'
                   ? 'bg-white text-amber-900 shadow-md scale-105'
                   : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
             >
-              <span>📚 藏书书架 ({totalBooksCompleted})</span>
+              <span>📚 藏书架 ({totalBooksCompleted})</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('shelved')}
-              className={`px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
+              className={`px-1 sm:px-4 min-h-10 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${
                 tab === 'shelved'
                   ? 'bg-white text-amber-900 shadow-md scale-105'
                   : 'bg-white/10 hover:bg-white/20 text-white'
@@ -186,7 +197,7 @@ export const ReadingPavilionModal = ({
             <button
               type="button"
               onClick={() => setTab('stats')}
-              className={`px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
+              className={`px-1 sm:px-4 min-h-10 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${
                 tab === 'stats'
                   ? 'bg-white text-amber-900 shadow-md scale-105'
                   : 'bg-white/10 hover:bg-white/20 text-white'
@@ -200,6 +211,11 @@ export const ReadingPavilionModal = ({
         {/* 主体视口区域 */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-amber-50/20 space-y-6">
           
+          {legacy.length > 0 && <details className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <summary className="cursor-pointer font-semibold">旧版换书记录待核对（{legacy.length}）</summary>
+            <p className="mt-2">以下书目曾共用任务或缺少对应的书架记录。这里只展示现有信息，不会调整旧打卡和奖励。</p>
+            {legacy.map(t => <p className="mt-1 break-words" key={t.id}>原任务《{t.name}》 · 登记书名《{bookTitle(t)}》</p>)}
+          </details>}
           {/* TAB 1: 在读书目 */}
           {tab === 'current' && (
             <div className="space-y-4">
@@ -209,14 +225,11 @@ export const ReadingPavilionModal = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    if (onOpenSettingsToAddTask) onOpenSettingsToAddTask();
-                  }}
+                    onClick={onOpenSettingsToAddTask}
                   className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-xs transition flex items-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>指派新书目</span>
+                  <span>新增书目</span>
                 </button>
               </div>
 
@@ -225,38 +238,21 @@ export const ReadingPavilionModal = ({
                   <div className="text-4xl mb-3">📖</div>
                   <h4 className="font-bold text-slate-700 text-base mb-1">暂无正在研读的书目</h4>
                   <p className="text-xs text-slate-400 mb-4 max-w-sm mx-auto">
-                    您可以在任务设置中将任务设定为【阅读任务】，指定本周或本月必读书本，完成后收获丰厚金币！
+                    点击「新增书目」开始阅读，或到待续书架继续上次的进度。
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      if (onOpenSettingsToAddTask) onOpenSettingsToAddTask();
-                    }}
-                    className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-xs font-bold shadow-md hover:shadow-lg transition"
-                  >
-                    🚀 立即去设定本周必读书
-                  </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {readingTasks.map(t => {
                     const cfg = t.readingConfig || {};
-                    const cur = cfg.currentProgress || 0;
-                    const total = cfg.totalPages || cfg.totalChapters || cfg.dailyTargetMinutes || cfg.targetCount || 100;
-                    const pct = Math.min(100, Math.max(0, Math.round((cur / total) * 100)));
-                    const isChecked = !!checkins[activeChild]?.[t.id]?.[todayStr] || t.earlyCompleted;
-                    const isCompleted = pct >= 100 || !!cfg.needsNextBook;
-                    const mode = cfg.mode || 'pages';
-                    const unitName = mode === 'chapters' ? '章' : mode === 'duration' ? '分钟' : mode === 'count' ? '本' : '页';
+                    const {cur, total, pct, mode, unit: unitName} = readingMeter(cfg, checkins[activeChild]?.[t.id], todayStr);
+                    const isChecked = isReadToday(t, checkins[activeChild]?.[t.id], todayStr);
                     const periodTag = cfg.period === 'monthly' ? '月必读' : cfg.period === 'custom' ? '自选专栏' : '周必读';
 
                     return (
                       <div 
                         key={t.id}
-                        className={`bg-white rounded-2xl p-5 border shadow-sm hover:shadow-md transition flex flex-col justify-between relative overflow-hidden ${
-                          isCompleted ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-amber-200/90'
-                        }`}
+                        className="flex flex-col justify-between overflow-hidden rounded-2xl border border-amber-200/90 bg-white p-4 shadow-sm sm:p-5"
                       >
                         {/* 顶部标签 */}
                         <div className="flex items-start justify-between gap-3 mb-3">
@@ -276,18 +272,13 @@ export const ReadingPavilionModal = ({
                                 }`}>
                                   {periodTag}
                                 </span>
-                                {isCompleted && (
-                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                    全本通关 🏆
-                                  </span>
-                                )}
                               </div>
                               {cfg.author && <p className="text-xs text-slate-400 mt-0.5">{cfg.author} 著</p>}
                             </div>
                           </div>
 
                           <div className="text-right shrink-0">
-                            <span className="text-lg font-black text-amber-600">+{t.reward || 3}</span>
+                            <span className="text-lg font-black text-amber-600">+{t.reward ?? 3}</span>
                             <span className="text-[10px] text-slate-400 block">日打卡金币</span>
                           </div>
                         </div>
@@ -295,64 +286,31 @@ export const ReadingPavilionModal = ({
                         {/* 进度条与数字 */}
                         <div className="space-y-1.5 mb-4">
                           <div className="flex justify-between items-center text-xs font-bold text-slate-600">
-                            <span>进度: {cur} / {total} {unitName}</span>
-                            <span className={`font-black ${isCompleted ? 'text-emerald-600' : 'text-amber-600'}`}>{pct}%</span>
+                            <span>{mode === 'duration' ? '今日' : '进度'} {cur} / {total} {unitName}</span>
+                            <span className="font-black text-amber-600">{pct}%</span>
                           </div>
                           <div className="w-full h-2.5 bg-amber-100 rounded-full overflow-hidden">
                             <div 
-                              className={`h-full rounded-full transition-all duration-500 ${
-                                isCompleted 
-                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500' 
-                                  : 'bg-gradient-to-r from-amber-500 to-orange-500'
-                              }`}
+                              className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500"
                               style={{ width: `${pct}%` }}
                             />
                           </div>
                           <div className="flex justify-between text-[10px] text-slate-400">
-                            <span>通关大奖: +{cfg.grandReward || 30} 金元宝</span>
-                            <span className={isCompleted ? 'text-emerald-600 font-bold' : ''}>
-                              {isCompleted ? '🎉 已读完全书！已收录至藏书' : `还差 ${Math.max(0, total - cur)} ${unitName}`}
-                            </span>
+                            <span>完读奖励 +{readingAward(t,todayStr).reward} 金元宝</span>
+                            <span>{mode === 'duration' ? '累计 ' + cfg.currentProgress + ' 分钟' : '还差 ' + Math.max(0,total-cur) + ' ' + unitName}</span>
                           </div>
                         </div>
 
                         {/* 底部操作 */}
                         <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                           <div className="flex items-center gap-1.5">
-                            <span className={`w-2 h-2 rounded-full ${isCompleted ? 'bg-emerald-500' : isChecked ? 'bg-emerald-500' : 'bg-amber-500 animate-ping'}`} />
+                            <span className={`w-2 h-2 rounded-full ${isChecked ? 'bg-emerald-500' : 'bg-amber-500 animate-ping'}`} />
                             <span className="text-xs font-bold text-slate-600">
-                              {isCompleted ? '全本已通关 🎓' : isChecked ? '今日已登记 ✅' : '今日待打卡 📖'}
+                              {isChecked ? '今日已登记 ✅' : '今日待打卡 📖'}
                             </span>
                           </div>
 
                           <div className="flex items-center gap-2">
-                            {isCompleted ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onClose();
-                                    if (onOpenTransitionModal) {
-                                      onOpenTransitionModal(t);
-                                    }
-                                  }}
-                                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white text-xs font-black shadow-xs active:scale-95 transition flex items-center gap-1"
-                                >
-                                  <span>选新书 🚀</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onClose();
-                                    if (onOpenQuickCheckin) onOpenQuickCheckin(t);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold transition"
-                                  title="如需修改页数或感悟可点击修正"
-                                >
-                                  修正
-                                </button>
-                              </>
-                            ) : (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -363,7 +321,6 @@ export const ReadingPavilionModal = ({
                               >
                                 {isChecked ? '更新/补记进度' : '打卡记进度'}
                               </button>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -383,16 +340,6 @@ export const ReadingPavilionModal = ({
                   <p className="text-xs text-slate-400">每本读完的书本都会在此永久陈列，点击可翻阅读书纪念册</p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {childHistory.length > 1 && onDeduplicateMemorialBooks && (
-                    <button
-                      type="button"
-                      onClick={() => onDeduplicateMemorialBooks(activeChild)}
-                      className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold border border-amber-300 transition flex items-center gap-1 shadow-2xs cursor-pointer"
-                      title="自动合并同名重复藏书并保留所有金句感悟"
-                    >
-                      <span>🧹 一键清理重复</span>
-                    </button>
-                  )}
                   {childHistory.length > 0 && (
                     <button
                       type="button"
@@ -417,7 +364,7 @@ export const ReadingPavilionModal = ({
                   <div className="text-5xl mb-3">🪵</div>
                   <h4 className="font-bold text-amber-900 text-base mb-1">书架空空如也，等待第一本藏书入驻</h4>
                   <p className="text-xs text-amber-800/70 max-w-sm mx-auto">
-                    当您或孩子将任意一本必读书目的进度推满 100% 后，就会在这里生成一本精美的烫金藏书纪念册！
+                    确认完读后，书目和摘录会一起保存在这里。
                   </p>
                 </div>
               ) : (
@@ -517,16 +464,13 @@ export const ReadingPavilionModal = ({
                   <div className="text-5xl mb-3">🔖</div>
                   <h4 className="font-bold text-amber-900 text-base mb-1">待续书架空空如也</h4>
                   <p className="text-xs text-amber-800/70 max-w-sm mx-auto">
-                    当您或孩子在阅读过程中需要暂存当前书目换新书时，可在伴读打卡界面点击「插上书签暂存换书」，未读完的书目将安全收纳于此，随时可取回接力续读！
+                    在记录进度时选择「暂停阅读」，就可以在这里找到这本书。
                   </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                   {childShelved.map((b) => {
-                    const total = b.totalPages || b.totalChapters || 180;
-                    const cur = b.currentProgress || 0;
-                    const pct = Math.min(100, Math.round((cur / total) * 100));
-                    const unit = b.mode === 'chapters' ? '章' : b.mode === 'duration' ? '分' : '页';
+                    const {total, cur, pct, unit} = readingMeter(b);
                     return (
                       <div
                         key={b.id}
@@ -548,14 +492,14 @@ export const ReadingPavilionModal = ({
 
                           <div className="space-y-1 mb-3">
                             <div className="flex justify-between text-[11px] text-slate-500 font-medium">
-                              <span>已读进度: {cur} / {total} {unit}</span>
-                              <span className="font-bold text-amber-600">{pct}%</span>
+                              <span>已读 {cur} {b.mode === 'duration' ? '' : '/ ' + total} {unit}</span>
+                              {b.mode !== 'duration' && <span>{pct}%</span>}
                             </div>
                             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
                               <div className="bg-amber-500 h-full rounded-full" style={{ width: `${pct}%` }} />
                             </div>
                             <p className="text-[10px] text-slate-400 pt-0.5">
-                              暂存于 {b.shelvedDate || '近期'} · 通关大奖: +{b.grandReward || 30}💰
+                              暂存于 {b.shelvedDate || '近期'} · 通关大奖: +{b.grandReward ?? 30}💰
                             </p>
                           </div>
                         </div>
@@ -565,7 +509,7 @@ export const ReadingPavilionModal = ({
                             <button
                               type="button"
                               onClick={() => {
-                                if (window.confirm(`确定要取回《${b.bookTitle}》继续伴读吗？\n当前任务槽位将载入此书（已读 ${cur} 页），继续向全本通关冲刺！`)) {
+                                if (window.confirm(`继续阅读《${b.bookTitle}》？将保留已读的 ${cur} ${unit}，其他在读书目不变。`)) {
                                   onResumeShelvedBook(b);
                                 }
                               }}
@@ -645,7 +589,7 @@ export const ReadingPavilionModal = ({
             onClick={onClose}
             className="px-6 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition shadow-xs cursor-pointer"
           >
-            保存并返回
+            返回首页
           </button>
         </div>
       </div>
@@ -677,15 +621,15 @@ export const ReadingPavilionModal = ({
             <div className="bg-amber-50/60 rounded-2xl p-3.5 border border-amber-200/80 space-y-2 text-xs">
               <div className="flex justify-between">
                 <span className="text-slate-500">通关时间:</span>
-                <span className="font-bold text-slate-800">{selectedMemorialBook.completedDate || '2026年'}</span>
+                <span className="font-bold text-slate-800">{selectedMemorialBook.completedDate || '未记录'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">研读规格:</span>
-                <span className="font-bold text-slate-800">{selectedMemorialBook.totalPages || selectedMemorialBook.pages || 0} 页</span>
+                <span className="font-bold text-slate-800">{archivedAmount(selectedMemorialBook) ?? '未记录'} {readingMeter(selectedMemorialBook).unit}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">通关奖励:</span>
-                <span className="font-bold text-amber-600">+{selectedMemorialBook.grandReward || 30} 金元宝</span>
+                <span className="font-bold text-amber-600">{selectedMemorialBook.grandReward == null ? '未记录' : '+' + selectedMemorialBook.grandReward + ' 金元宝'}</span>
               </div>
             </div>
 
@@ -699,7 +643,7 @@ export const ReadingPavilionModal = ({
                         <span className="text-amber-500 font-bold shrink-0">“</span>
                         <div className="flex-1">
                           <p className="font-medium text-slate-800">{q.text || q}</p>
-                          {q.date && <span className="text-[10px] text-slate-400 not-italic block mt-0.5">{q.date} · 研读至第 {q.progress} 页</span>}
+                          {q.date && <span className="mt-0.5 block text-[10px] not-italic text-slate-400">{q.date}{q.progress != null && ' · ' + q.progress + ' ' + readingMeter(selectedMemorialBook).unit}</span>}
                         </div>
                         <span className="text-amber-500 font-bold shrink-0">”</span>
                       </div>
@@ -826,7 +770,7 @@ export const ReadingPavilionModal = ({
                 </div>
 
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">全书总规格 (页数/章节)</label>
+                  <label className="mb-1 block font-bold text-slate-700">阅读量（{readingMeter(editingMemorialBook).unit}）</label>
                   <input
                     type="number"
                     min="1"

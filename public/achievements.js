@@ -458,7 +458,7 @@ AchievementSystem.checkAchievements = (triggerType, context, data) => {
     const myTasks = tasks[activeChild] || [];
     myTasks.forEach(t => {
         const freq = t.frequencyType || 'count';
-        if (freq === 'daily_must' || freq === 'weekly_optional') return;
+        if (freq === 'daily_must' || freq === 'weekly_optional' || freq === 'reading' || t.readingConfig?.isReading) return;
         const record = childCheckins[t.id] || {};
         const count = Object.keys(record).length;
         const tc = t.targetCount || 0;

@@ -13,7 +13,7 @@ export function calculateGold(checkins,history,child,buffs={},tasks={}){
         for(const [date,value]of Object.entries(record)){
             for(const entry of Array.isArray(value)?value:[null]){
                 const t=entry?.t||0,key=t?`${child}-TASK-${task.id}-${date}_${t}`:`${child}-TASK-${task.id}-${date}`;
-                if(history[key])continue;
+                if(history[key] || (task.readingConfig?.isReading && key in history))continue;
                 const start=buff.investStart||(buff.investExpire?subtractDays(buff.investExpire,30):'');
                 const multiplier=buff.investMultiplier>1&&buff.investExpire&&date<=buff.investExpire&&date>=start?buff.investMultiplier:1;
                 total+=task.reward*multiplier;

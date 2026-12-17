@@ -1,3 +1,4 @@
+import { bookTitle, readingAward, isReadToday, isActiveReading, readingMeter, isReading, needsArchiveReview } from '../../../shared/reading.js';
 import React, { useState, useMemo, useCallback, useRef, useEffect, useContext } from 'react';
 import { TaskCard } from './TaskCard.jsx';
 import { PerformanceContext } from '../../context/PerformanceContext';
@@ -20,6 +21,50 @@ import {
 import { getLocalDateKey } from '../../utils/date.js';
 import { getCheckinSessionCount, getTaskTotalSessions } from '../../utils/checkin.js';
 
+
+function ReadingRow({ task, today, record, onOpen }) {
+  const cfg = task.readingConfig || {};
+  const { mode, total, cur, unit, pct } = readingMeter(cfg, record, today);
+  const { deadline, overdue, reward } = readingAward(task, today);
+  const checked = isReadToday(task, record, today);
+  const daily = mode === 'duration';
+  const days = Math.max(1, Math.ceil((Date.parse(deadline) - Date.parse(today)) / 86400000));
+  const review = needsArchiveReview(task);
+  const hint = review ? '旧进度已达目标' : daily ? '累计 ' + (cfg.currentProgress ?? 0) + ' 分钟' :
+    overdue ? '剩余 ' + (total - cur) + ' ' + unit : '建议每天 ' + Math.ceil((total - cur) / days) + ' ' + unit;
+  return (
+    <article aria-label={bookTitle(task)} className="grid min-w-0 items-center gap-3 rounded-xl border border-amber-200/70 bg-gradient-to-r from-amber-50 to-white px-7 py-3 text-slate-800 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_auto] sm:gap-5 sm:p-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex h-14 w-11 shrink-0 items-center justify-center rounded-r-lg rounded-l-sm border-l-4 border-amber-600 bg-gradient-to-r from-amber-200 to-amber-100 text-2xl shadow-sm" aria-hidden="true">{cfg.coverEmoji || '📖'}</span>
+        <div className="min-w-0">
+          <h4 className="break-words font-bold leading-snug">{bookTitle(task)}</h4>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+            {cfg.author && <span className="max-w-full truncate">{cfg.author}</span>}
+            <span className="whitespace-nowrap">{review ? '待核对' : overdue ? '续读中' : deadline.slice(5).replace('-', '/') + ' 到期'}</span>
+            {!review && <span className="whitespace-nowrap font-medium text-amber-800">完读 +{reward} 元宝</span>}
+          </p>
+        </div>
+      </div>
+      <div className="grid gap-1.5 text-xs">
+        <div className="flex items-center justify-between font-semibold">
+          <span>{daily ? '今日阅读' : '阅读进度'} {cur} / {total} {unit}</span>
+          <span className="font-bold text-amber-800">{pct}%</span>
+        </div>
+        <div className="h-2 overflow-hidden rounded-full bg-amber-100">
+          <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500" style={{width:pct+'%'}} />
+        </div>
+        <div className="flex justify-between text-slate-600"><span>{hint}</span>
+          <span className={checked ? 'font-semibold text-emerald-700' : ''}>{checked ? '今日已读' : '今日未读'}</span>
+        </div>
+      </div>
+      <button type="button" onClick={() => onOpen(task)}
+        className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-bold ${checked ? 'border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100' : 'bg-amber-400 text-amber-950 hover:bg-amber-300'}`}>
+        <BookOpen className="size-4" />{review ? '核对旧进度' : checked ? '更新阅读进度' : '记录今日阅读进度'}
+      </button>
+    </article>
+  );
+}
+
 // 单个分类的泳道轨道子组件
 const CategoryTrack = ({
   categoryKey,
@@ -37,7 +82,7 @@ const CategoryTrack = ({
   equippedGear,
   onEarlyComplete,
   onOpenQuickCheckin,
-  onOpenTransition,
+  onOpenPavilion, onAddBook, readingNotice, onViewArchive, onDismissNotice,
   isExpanded,
   onToggleExpand,
   hasBgEffect,
@@ -125,19 +170,9 @@ const CategoryTrack = ({
     }
 
     if (categoryKey === 'reading') {
-      let doneToday = 0;
-      let totalProgressSum = 0;
-      let totalPagesSum = 0;
-      tasks.forEach(t => {
-        const rCfg = t.readingConfig || {};
-        const cur = rCfg.currentProgress || 0;
-        const tot = rCfg.totalPages || rCfg.totalChapters || 180;
-        totalProgressSum += cur;
-        totalPagesSum += tot;
-        const record = checkins[activeChild]?.[t.id] || {};
-        if (record[todayStr]) doneToday += 1;
-      });
-      const percent = totalPagesSum > 0 ? Math.min(100, Math.round((totalProgressSum / totalPagesSum) * 100)) : 0;
+      const doneToday = tasks.filter(t => isReadToday(t, checkins[activeChild]?.[t.id], todayStr)).length;
+      const percent = Math.floor(tasks.reduce((sum, t) =>
+        sum + readingMeter(t.readingConfig, checkins[activeChild]?.[t.id], todayStr).pct, 0) / total);
       return {
         total,
         done: doneToday,
@@ -231,14 +266,8 @@ const CategoryTrack = ({
 
     if (categoryKey === 'reading') {
       return list.sort((a, b) => {
-        const needA = a.readingConfig?.needsNextBook ? 0 : 1;
-        const needB = b.readingConfig?.needsNextBook ? 0 : 1;
-        if (needA !== needB) return needA - needB;
-
-        const recA = checkins[activeChild]?.[a.id] || {};
-        const recB = checkins[activeChild]?.[b.id] || {};
-        const doneA = !!recA[todayStr] ? 1 : 0;
-        const doneB = !!recB[todayStr] ? 1 : 0;
+        const doneA = Number(isReadToday(a, checkins[activeChild]?.[a.id], todayStr));
+        const doneB = Number(isReadToday(b, checkins[activeChild]?.[b.id], todayStr));
         return doneA - doneB;
       });
     }
@@ -308,7 +337,9 @@ const CategoryTrack = ({
     };
   }, [canScrollLeft, canScrollRight, isLowPerf]);
 
-  if (!tasks || tasks.length === 0) return null;
+  const reading = categoryKey === 'reading';
+  if (!reading && !tasks?.length) return null;
+  const dark = hasBgEffect || boardShade === 'dark';
 
   return (
     <div className={`rounded-2xl transition-all duration-300 border relative ${
@@ -320,7 +351,45 @@ const CategoryTrack = ({
             ? (isLowPerf ? 'bg-white border-gray-200 shadow-sm' : 'bg-white/80 backdrop-blur-sm border-gray-100 shadow-sm hover:shadow-md')
             : (isLowPerf ? 'bg-slate-900 border-slate-700 shadow-md text-white' : 'bg-slate-900/90 backdrop-blur-md border-slate-700 shadow-md text-white'))
     }`}>
-      {/* 头部手风琴控制条（平时展现的高密度数据看板，彻底无气泡框空气感设计） */}
+      {reading ? (
+        <section aria-label="伴读书阁专栏" className="px-3 sm:px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex flex-1 min-w-[155px] items-center gap-2.5">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl" style={{ background: accent.iconBg }}>{icon}</span>
+              <div>
+                <h3 className={`text-sm font-extrabold tracking-tight ${dark ? 'text-white' : 'text-gray-800'}`}>{title}</h3>
+                <p className={`text-[11px] font-medium ${dark ? 'text-white/80' : 'text-slate-600'}`}>
+                  {tasks.length ? '今日已读 ' + stats.done + '/' + stats.total + ' 本' : '暂无在读书目'}
+                  {!!tasks.length && <span className="hidden md:inline"> · 平均进度 {stats.percent}%</span>}
+                </p>
+              </div>
+            </div>
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <button type="button" onClick={onOpenPavilion} title="天工书阁 · 伴读与藏书殿堂"
+                aria-label="天工书阁 · 伴读与藏书殿堂"
+                className={`inline-flex flex-1 sm:flex-none min-h-10 items-center justify-center gap-1 rounded-xl border px-2.5 sm:px-3 text-xs font-bold whitespace-nowrap ${dark ? 'border-white/30 bg-white/10 text-white hover:bg-white/20' : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}>
+                <BookOpen className="size-4" />天工书阁<ChevronRight className="size-3.5" />
+              </button>
+              <button type="button" onClick={onAddBook}
+                className="inline-flex min-h-10 flex-1 sm:flex-none items-center justify-center gap-1 rounded-xl bg-amber-400 hover:bg-amber-300 px-2.5 sm:px-3 text-xs font-bold text-amber-950 whitespace-nowrap shadow-xs">
+                <Plus className="size-4" />新增书目
+              </button>
+              {!!tasks.length && <button type="button" onClick={onToggleExpand} aria-expanded={isExpanded}
+                aria-label={isExpanded ? '收起在读书目' : '展开在读书目'}
+                className={`flex min-h-10 min-w-9 items-center justify-center gap-1 rounded-xl text-xs font-bold ${dark ? 'text-white hover:bg-white/15' : 'text-gray-700 hover:bg-gray-100'}`}>
+                <span className="hidden sm:block">{isExpanded ? '收起' : '展开'}</span>
+                <ChevronDown className={`size-4 ${isExpanded ? 'rotate-180' : ''}`} />
+              </button>}
+            </div>
+          </div>
+          {readingNotice && <div role="status" className="mt-2 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
+            <Trophy className="size-4 shrink-0 text-amber-700" />
+            <span className="min-w-0 flex-1 break-words">《{readingNotice.title}》已收入藏书架{readingNotice.reward > 0 ? ' · 完读奖励 +' + readingNotice.reward + ' 金元宝' : ''}</span>
+            <button type="button" className="shrink-0 py-2 text-amber-800 underline underline-offset-4" onClick={onViewArchive}>查看藏书</button>
+            <button type="button" className="px-1 text-lg" aria-label="关闭完读提示" onClick={onDismissNotice}>×</button>
+          </div>}
+        </section>
+      ) : (
       <div 
         onClick={onToggleExpand}
         className={`px-4 py-3 cursor-pointer flex flex-wrap items-center justify-between gap-3 select-none transition-colors rounded-2xl group ${
@@ -454,34 +523,6 @@ const CategoryTrack = ({
             </>
           )}
 
-          {categoryKey === 'reading' && (
-            <>
-              <div className="flex items-center gap-2">
-                <span className={`text-xs font-bold ${
-                  hasBgEffect ? 'text-amber-300 drop-shadow-xs' : 'text-amber-700'
-                }`}>
-                  今日已读 {stats.done}/{stats.total} 本
-                </span>
-                <div className={`w-14 sm:w-18 h-1.5 rounded-full overflow-hidden ${
-                  hasBgEffect ? 'bg-white/20' : 'bg-gray-200'
-                }`}>
-                  <div 
-                    className="h-full rounded-full transition-all duration-500" 
-                    style={{ 
-                      width: `${stats.percent}%`, 
-                      background: accent.bar 
-                    }}
-                  />
-                </div>
-              </div>
-
-              <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                hasBgEffect ? 'text-amber-200' : 'text-amber-700'
-              }`}>
-                总体研读 {stats.percent}%
-              </span>
-            </>
-          )}
 
           {categoryKey === 'count' && (
             <>
@@ -572,10 +613,17 @@ const CategoryTrack = ({
             </button>
           </div>
         </div>
-      </div>
+      </div>)}
 
       {/* 展开态：横向卡片跑道泳道（固定高度，绝对不垂挂堆叠撑爆页面） */}
-      {isExpanded && (
+      {reading && isExpanded && tasks.length > 0 && (
+        <div className="grid gap-2 px-3 pb-3 sm:px-4">
+          {prioritizedTasks.map(task =>
+            <ReadingRow key={task.id} task={task} today={todayStr} record={checkins[activeChild]?.[task.id]} onOpen={onOpenQuickCheckin} />
+          )}
+        </div>
+      )}
+      {!reading && isExpanded && tasks.length > 0 && (
         <div className={`relative p-3 pt-3 border-t ${
           hasBgEffect ? (isLowPerf ? 'border-slate-700/80' : 'border-white/15') : 'border-gray-100/80'
         }`}>
@@ -609,8 +657,6 @@ const CategoryTrack = ({
                   onUseSkipCard={onUseSkipCard}
                   equippedGear={equippedGear}
                   onEarlyComplete={onEarlyComplete}
-                  onOpenQuickCheckin={onOpenQuickCheckin}
-                  onOpenTransition={onOpenTransition}
                 />
               </div>
             ))}
@@ -650,22 +696,22 @@ export const TaskDashboardTrack = ({
   onEarlyComplete,
   onOpenSettings,
   onOpenQuickCheckin,
-  onOpenTransition,
+  onOpenPavilion, onAddBook, readingNotice, onViewArchive, onDismissNotice,
   sortBy,
   setSortBy,
   viewMode
 }) => {
   const { isLowPerf } = useContext(PerformanceContext);
-  const todayStr = useMemo(() => getLocalDateKey(0), []);
+  const todayStr = getLocalDateKey(0);
 
   // 习惯类任务定义（通过独立元气悬浮按钮与生活坊面板管理，彻底移出学业长卡片跑道）
   const isHabitTask = (t) => t.frequencyType === 'habit' || (!t.frequencyType && (!!t.isHabit || !!t.habitConfig?.isHabit));
-  const isReadingTask = (t) => !isHabitTask(t) && (t.frequencyType === 'reading' || (!t.frequencyType && !!t.readingConfig?.isReading));
+  const isReadingTask = isReading;
 
   // 分类任务源（将伴读阅读任务与生活习惯彻底独立出来，不与每日必做/每周选做混杂）
   const readingTasks = useMemo(() => {
-    return (tasks || []).filter(t => isReadingTask(t));
-  }, [tasks]);
+    return (tasks || []).filter(t => isActiveReading(t, todayStr));
+  }, [tasks, todayStr]);
 
   const dailyMustTasks = useMemo(() => {
     return (tasks || []).filter(t => t.frequencyType === 'daily_must' && !isReadingTask(t) && !isHabitTask(t));
@@ -882,11 +928,9 @@ export const TaskDashboardTrack = ({
       </div>
 
       {/* 0. 伴读书阁专栏泳道 */}
-      {readingTasks.length > 0 && (
         <CategoryTrack
           categoryKey="reading"
           title="伴读书阁专栏"
-          subtitle="以书为伴 · 随读随记 · 读完一本通关换下一本"
           icon={<BookOpen className="w-4 h-4 text-amber-600" />}
           accent={{
             iconBg: 'linear-gradient(135deg, #fef3c7, #fde68a)',
@@ -902,14 +946,17 @@ export const TaskDashboardTrack = ({
           equippedGear={equippedGear}
           onEarlyComplete={onEarlyComplete}
           onOpenQuickCheckin={onOpenQuickCheckin}
-          onOpenTransition={onOpenTransition}
+          onOpenPavilion={onOpenPavilion}
+          onAddBook={() => { if (!expandedSections.reading) toggleSection('reading'); onAddBook(); }}
+          readingNotice={readingNotice}
+          onViewArchive={onViewArchive}
+          onDismissNotice={onDismissNotice}
           isExpanded={!!expandedSections.reading}
           onToggleExpand={() => toggleSection('reading')}
           hasBgEffect={hasBgEffect}
           todayStr={todayStr}
           boardShade={boardShade}
         />
-      )}
 
       {/* 1. 每日必做任务泳道 */}
       <CategoryTrack

@@ -1,4 +1,5 @@
 import {FamilyAccess,AccessError} from './family-access.js';
+import {reconcileReading} from './reading-sync.js';
 import {FamilyExchange} from './family-exchange.js';
 import {handleClaims,protectClaimWrites} from './family-claims.js';
 import {pushProjection} from './push-projection.js';
@@ -179,6 +180,7 @@ export class SyncFamily {
                 guardProfiles(previous, data);
                 protectClaimWrites(previous,data);
                 const accepted=await this.access.validateWrite(user,data,previous,tx);
+                if(user?.role!=='parent')reconcileReading(previous,accepted);
                 const nextRevision = head.revision + 1, ts = Math.max(Date.now(), head.ts + 1);
                 await writeSnapshot(tx, nextRevision, { ...accepted, _syncTs: ts });
                 if (head.backupRevision !== undefined) await deleteSnapshot(tx, head.backupRevision);

@@ -1,3 +1,4 @@
+import { bookTitle, isReading, isReadToday, isActiveReading, readingMeter } from '../shared/reading.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import ReactDOM from 'react-dom/client';
 import ParentClaims from './components/claims/ParentClaims';
@@ -60,7 +61,7 @@ const getTaskTotalSessions = (taskRecord) => {
 
 // 任务类型判定辅助函数（与主程序 TaskDashboardTrack 保持一致）
 const isHabitTask = (t) => !t ? false : (t.frequencyType === 'habit' || (!t.frequencyType && (!!t.isHabit || !!t.habitConfig?.isHabit)));
-const isReadingTask = (t) => !t ? false : (!isHabitTask(t) && (t.frequencyType === 'reading' || (!t.frequencyType && !!t.readingConfig?.isReading)));
+const isReadingTask = isReading;
 
 // 完整财富计算（与主程序 calculateTotalGold 保持完全一致）
 const calculateTotalGold = (cCheckins = {}, cWheelHistory = {}, child = '', cBuffs = {}, cTasks = {}) => {
@@ -85,7 +86,7 @@ const calculateTotalGold = (cCheckins = {}, cWheelHistory = {}, child = '', cBuf
                 val.forEach(entry => {
                     const t = entry.t || 0;
                     const histKey = t ? `${child}-TASK-${task.id}-${date}_${t}` : `${child}-TASK-${task.id}-${date}`;
-                    if (cWheelHistory[histKey]) return;
+                    if (cWheelHistory[histKey] || (isReadingTask(task) && histKey in cWheelHistory)) return;
                     let multiplier = 1;
                     const effectiveStart = childBuffs.investStart || (childBuffs.investExpire ? dateKeySubtractDays(childBuffs.investExpire, 30) : getLocalDateKey(0));
                     if (childBuffs.investMultiplier > 1 && childBuffs.investExpire && date <= childBuffs.investExpire && date >= effectiveStart) {
@@ -97,7 +98,7 @@ const calculateTotalGold = (cCheckins = {}, cWheelHistory = {}, child = '', cBuf
             }
             // 单次打卡
             const historyKey = `${child}-TASK-${task.id}-${date}`;
-            if (cWheelHistory[historyKey]) return;
+            if (cWheelHistory[historyKey] || (isReadingTask(task) && historyKey in cWheelHistory)) return;
             let multiplier = 1;
             const effectiveStart = childBuffs.investStart || (childBuffs.investExpire ? dateKeySubtractDays(childBuffs.investExpire, 30) : getLocalDateKey(0));
             if (childBuffs.investMultiplier > 1 && childBuffs.investExpire && date <= childBuffs.investExpire && date >= effectiveStart) {
@@ -785,6 +786,7 @@ export const ParentApp = () => {
         // 过滤正在进行中的任务（排除未开始任务、已提前达成任务、按次已达成归档任务）
         const ongoing = allChildTasks.filter(task => {
             if (!task) return false;
+            if (isReadingTask(task)) return isActiveReading(task, todayDateKey);
             if (task.earlyCompleted) return false;
             if (task.startDate && todayDateKey < task.startDate) return false;
             const freq = task.frequencyType || 'count';
@@ -814,8 +816,9 @@ export const ParentApp = () => {
                 // 伴读阅读专栏独立模块
                 readingList.push({
                     ...task,
-                    displayName: task.name || task.title || '伴读阅读',
-                    isCompleted: isCompletedToday,
+                    displayName: bookTitle(task),
+                    meter: readingMeter(task.readingConfig, taskRecord, todayDateKey),
+                    isCompleted: isReadToday(task, taskRecord, todayDateKey),
                     checkinVal,
                     readingConfig: task.readingConfig || {}
                 });
@@ -1503,9 +1506,7 @@ export const ParentApp = () => {
                                                 <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-2">
                                                     <span className="text-amber-400">+{t.reward || 0}元宝</span>
                                                     <span className="text-indigo-300">+{t.xpReward || 0}XP</span>
-                                                    {t.readingConfig?.targetMinutes && (
-                                                        <span className="text-purple-300">目标 {t.readingConfig.targetMinutes} 分钟</span>
-                                                    )}
+                                                    <span className="text-purple-300">{t.meter.mode === 'duration' ? '今日' : '进度'} {t.meter.cur}/{t.meter.total} {t.meter.unit}</span>
                                                 </div>
                                             </div>
                                         </div>
