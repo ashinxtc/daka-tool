@@ -2,10 +2,13 @@ import {belongsToChild} from './gold-claims.js';
 // Shared by the UI and atomic exchange settlement. Dates are date keys, not instants.
 const subtractDays=(key,n)=>{const d=new Date(`${key}T12:00:00Z`);if(!Number.isFinite(d.getTime()))return 'NaN-NaN-NaN';d.setUTCDate(d.getUTCDate()-n);return d.toISOString().slice(0,10);};
 export const exchangeCny=(gold,rateMicros)=>Number.isSafeInteger(gold)&&gold>=0&&Number.isSafeInteger(rateMicros)&&rateMicros>0?Number((BigInt(gold)*BigInt(rateMicros)+BigInt(5000))/BigInt(10000))/100:NaN;
-export const pinExchangeHistory=(local,remote)=>({
-    ...Object.fromEntries(Object.entries(local).filter(([k])=>!k.includes('-EXCHANGE-'))),
-    ...Object.fromEntries(Object.entries(remote).filter(([k])=>k.includes('-EXCHANGE-')))
-});
+export function pinExchangeHistory(local,remote,all=true){
+    const owned=key=>key.includes(all?'-EXCHANGE-':'-EXCHANGE-exj_');
+    return Object.fromEntries([
+        ...Object.entries(local).filter(([k])=>!owned(k)),
+        ...Object.entries(remote).filter(([k])=>owned(k))
+    ]);
+}
 export function calculateGold(checkins,history,child,buffs={},tasks={}){
     let total=0;const buff=buffs?.[child]||{};
     for(const task of tasks?.[child]||[]){

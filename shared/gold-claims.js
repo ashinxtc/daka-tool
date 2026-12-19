@@ -12,7 +12,9 @@ export function omitClaimMembers(state,removed) {
 }
 export const isClaimKey = key => /-CLAIM-gc_[a-f0-9-]{32,48}$/.test(key);
 export const belongsToChild = (key,child) => isClaimKey(key)
-    ? key.slice(0,key.lastIndexOf('-CLAIM-')) === child : key.startsWith(`${child}-`);
+    ? key.slice(0,key.lastIndexOf('-CLAIM-')) === child
+    : key.includes('-EXCHANGE-') ? key.slice(0,key.lastIndexOf('-EXCHANGE-')) === child
+    : key.startsWith(`${child}-`);
 export function matchingClaims(records, {child, project, complete}) {
     return records.filter(r => r.child === child && r.complete === complete &&
         (r.status === 'pending' || r.status === 'paid') && sameProject(r.project,project));

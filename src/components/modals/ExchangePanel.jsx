@@ -4,7 +4,7 @@ import ChildClaims from '../claims/ChildClaims';
 import QRCode from 'qrcode';
 import { EXCHANGE_WORKER_URL } from '../../constants/api.js';
 import {exchangeCny} from '../../../shared/gold-balance.js';
-import {exchangeRequest,pendingExchange,clearExchangeIntent,confirmExchangeIntent,readExchangeRoute} from '../../utils/exchangeTransport.js';
+import {linkedRequest,exchangeRequest,pendingExchange,clearExchangeIntent,confirmExchangeIntent,readExchangeRoute} from '../../utils/exchangeTransport.js';
 import { getLocalDateKey } from '../../utils/date.js';
 import { storage } from '../../utils/storage.js';
 import { readStoredString } from '../../utils/storedValues.js';
@@ -89,14 +89,7 @@ const isStaleOrResolvedTicket = (ticket, child, records = []) => {
     if (Array.isArray(records) && records.length > 0) {
         const isResolved = records.some(r => {
             if (!r || r.status === 'pending') return false;
-            if (r.id === ticket.applyId || r.applyId === ticket.applyId) return true;
-            if (ticket.verifyCode && r.verifyCode === ticket.verifyCode) return true;
-            // 金额及时间相近（同一天内相同金元宝数量，现金差异在 0.2 元以内）
-            if (r.goldAmount === ticket.goldAmount && Math.abs(parseFloat(r.cnyAmount || 0) - parseFloat(ticket.cnyAmount || 0)) <= 0.2) {
-                const rTime = r.createdAt ? new Date(r.createdAt).getTime() : 0;
-                if (ticketTime && rTime && Math.abs(rTime - ticketTime) < 48 * 3600 * 1000) return true;
-            }
-            return false;
+            return r.id === ticket.applyId || r.applyId === ticket.applyId;
         });
         if (isResolved) return true;
     }
@@ -121,6 +114,7 @@ export const ExchangePanel = ({
     const currentConfig = syncCode && config?.code === syncCode ? config : null;
     const mode = syncCode ? currentConfig?.mode : 'legacy';
     const protectedFamily = mode === 'secure';
+    const journal = mode === 'journal';
     const secureLimits = protectedFamily ? currentConfig.limits : null;
     const routeMessage = currentConfig?.error || (!mode ? '正在确认家庭兑换方式…'
         : protectedFamily && !secureLimits?.rateMicros ? '尚未取得云端兑换报价，请重新打开钱庄查询。' : '');
@@ -154,19 +148,22 @@ export const ExchangePanel = ({
         if(!match||!syncCode||mode==='legacy'){
             return await legacyFetchWithTimeout(url,options,timeoutMs);
         }
-        if (!protectedFamily) throw new Error(routeMessage);
+        if (!protectedFamily && !journal) throw new Error(routeMessage);
         const op=match[1];
         try{
             let body=options.body?JSON.parse(options.body):undefined;
-            if(op==='apply')body=pendingExchange(syncCode,activeChild,{childName:activeChild,goldAmount:body.goldAmount,rateMicros:secureLimits?.rateMicros,...(secureLimits?.quoteId?{quoteId:secureLimits.quoteId}:{})});
-            const data=await withRequestTimeout(signal => exchangeRequest(syncCode,op,{body,id:target.searchParams.get('id'),signal}),timeoutMs,options.signal);
+            if(op==='apply'&&journal)body=pendingExchange(syncCode,activeChild,body,localStorage,'exj_');
+            if(op==='apply'&&protectedFamily)body=pendingExchange(syncCode,activeChild,{childName:activeChild,goldAmount:body.goldAmount,rateMicros:secureLimits?.rateMicros,...(secureLimits?.quoteId?{quoteId:secureLimits.quoteId}:{})});
+            const send=journal?linkedRequest:exchangeRequest;
+            const data=await withRequestTimeout(signal => send(syncCode,op,{role:op==='verify'?'parent':'main',body,id:target.searchParams.get('id'),signal}),timeoutMs,options.signal);
             confirmExchangeIntent(syncCode,activeChild,data.records||(data.record?[data.record]:[]));
             if(op==='apply')clearExchangeIntent(syncCode,activeChild);
             return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
         }catch(error){
+            if(op==='order'&&error.status===404)return new Response(null,{status:404});
             if(op==='apply'&&['QUOTE_CHANGED','LIMIT','CHILD_REQUIRED','INSUFFICIENT_BALANCE','DAILY_LIMIT','WEEKLY_LIMIT','PENDING_ORDER'].includes(error.code)){
                 clearExchangeIntent(syncCode,activeChild);
-                setConfig({ code: syncCode, mode: 'secure' });
+                if(protectedFamily)setConfig({ code: syncCode, mode: 'secure' });
                 refreshQuote();
             }
             throw error;
@@ -176,6 +173,7 @@ export const ExchangePanel = ({
     const [knowledge, setKnowledge] = React.useState(null);
     const [applying, setApplying] = React.useState(false);
     const [applyResult, setApplyResult] = React.useState(() => {
+        if (syncCode) return null;
         try {
             const localSaved = storage.getItem(`app_offline_exchange_${activeChild}`);
             if (localSaved) {
@@ -340,11 +338,11 @@ export const ExchangePanel = ({
         } catch (e) {
             cachedRecords = [];
         }
-        setExchangeRecords(cachedRecords);
+        setExchangeRecords(syncCode ? cachedRecords.filter(r=>r.status!=='pending') : cachedRecords);
 
         let initialTicket = null;
         try {
-            const localSaved = storage.getItem(`app_offline_exchange_${activeChild}`);
+            const localSaved = !syncCode && storage.getItem(`app_offline_exchange_${activeChild}`);
             if (localSaved) {
                 const parsed = JSON.parse(localSaved);
                 if (parsed && parsed.applyId && (!parsed.childName || parsed.childName === activeChild)) {
@@ -359,7 +357,7 @@ export const ExchangePanel = ({
         setApplyResult(initialTicket);
         setQrCodeDataUrl('');
         setShowAllRecords(false);
-    }, [activeChild]);
+    }, [activeChild, syncCode]);
 
     const settledOrderIdsRef = React.useRef(new Set());
     const refreshRecordsRef = React.useRef(null);
@@ -367,12 +365,25 @@ export const ExchangePanel = ({
         refreshRecordsRef.current?.(true);
     }, []);
 
-    // 核心核销结算器（幂等安全，无论由单单据极速轮询还是全量列表轮询触发，均只执行一次）
+    // 联网账本由服务端结算，孩子端只收起匹配的票据并重新同步。
     const settleVerifiedOrder = React.useCallback((rec) => {
         if (!rec || !rec.id) return;
         const targetChild = rec.childName || activeChild;
         const historyKey = `${targetChild}-EXCHANGE-${rec.id}`;
 
+        const isCurrentActive = applyResult?.applyId === rec.id;
+        if (journal) {
+            if (!isCurrentActive) return;
+            setApplyResult(current => current?.applyId === rec.id ? null : current);
+            storage.removeItem(`app_offline_exchange_${targetChild}`);
+            setExchangeRecords(prev => prev.map(r => r.id === rec.id ? rec : r));
+            if (!settledOrderIdsRef.current.has(historyKey)) {
+                settledOrderIdsRef.current.add(historyKey);
+                showToast('success', `家长已核销 ¥${rec.cnyAmount} 元，正在同步余额。`);
+                refreshClaims?.();
+            }
+            return;
+        }
         if (settledOrderIdsRef.current.has(historyKey)) return;
         settledOrderIdsRef.current.add(historyKey);
 
@@ -396,7 +407,6 @@ export const ExchangePanel = ({
         storage.removeItem(`app_offline_exchange_${targetChild}`);
 
         // Repeated exchanges for the same amount can belong to different orders.
-        const isCurrentActive = applyResult?.applyId === rec.id;
         if (isCurrentActive) {
             setApplyResult(current => current?.applyId === rec.id ? null : current);
         }
@@ -407,7 +417,7 @@ export const ExchangePanel = ({
                 try { onExchangeComplete(rec); } catch (e) {}
             }
         }
-    }, [activeChild, applyResult, setWheelHistory, showToast, onExchangeComplete]);
+    }, [activeChild, applyResult, setWheelHistory, showToast, onExchangeComplete, journal, refreshClaims]);
 
     const latestPollState = React.useRef(null);
     latestPollState.current = { show, syncCode, activeChild, applyResult, protectedFamily, fetchWithTimeout, settleVerifiedOrder, showToast };
@@ -445,7 +455,8 @@ export const ExchangePanel = ({
             const { protectedFamily, settleVerifiedOrder } = latestPollState.current;
             const childRecords = records.filter(record => record.childName === activeChild);
             setExchangeRecords(previous => {
-                const merged = protectedFamily ? childRecords : mergeExchangeRecords(previous, childRecords);
+                const merged = protectedFamily ? childRecords : mergeExchangeRecords(
+                    journal ? previous.filter(r=>r.status!=='pending'&&!r.id?.startsWith('exj_')) : previous, childRecords);
                 const serialized = JSON.stringify(merged);
                 if (serialized === JSON.stringify(previous)) return previous;
                 try { storage.setItem(historyKey, serialized); } catch {}
@@ -463,7 +474,7 @@ export const ExchangePanel = ({
                 try {
                     const cached = JSON.parse(storage.getItem(ticketKey) || 'null');
                     if (cached?.applyId && (!cached.childName || cached.childName === activeChild)) {
-                        if (isStaleOrResolvedTicket(cached, activeChild, childRecords)) storage.removeItem(ticketKey);
+                        if (journal || protectedFamily || isStaleOrResolvedTicket(cached, activeChild, childRecords)) storage.removeItem(ticketKey);
                         else nextTicket = { ...cached, childName: activeChild };
                     }
                 } catch {}
@@ -655,6 +666,9 @@ export const ExchangePanel = ({
         if (protectedFamily || applyResult.applyId.startsWith('exs_')) {
             return `${location.origin}/exchange-verify.html?family=${encodeURIComponent(syncCode)}&id=${encodeURIComponent(applyResult.applyId)}&secure=1`;
         }
+        if (journal || applyResult.applyId.startsWith('exj_')) {
+            return `${verificationPageUrl('exchange-verify.html')}?family=${encodeURIComponent(syncCode)}&id=${encodeURIComponent(applyResult.applyId)}`;
+        }
         const offlineParam = applyResult.isOffline ? `&offline=1&code=${applyResult.verifyCode}` : '';
         return `${verificationPageUrl('exchange-verify.html')}?id=${applyResult.applyId}&child=${encodeURIComponent(applyResult.childName || activeChild)}&gold=${applyResult.goldAmount || neededGold}&cny=${applyResult.cnyAmount || targetCny}&rate=${(cnyPerGold * 100).toFixed(2)}${syncCode ? `&family=${encodeURIComponent(syncCode)}` : ''}${offlineParam}`;
     })();
@@ -757,7 +771,7 @@ export const ExchangePanel = ({
             const data = await resp.json();
 
             if (data.ok) {
-                if(protectedFamily&&data.record?.status!=='pending'){
+                if((protectedFamily||journal)&&data.record?.status!=='pending'){
                     setApplyResult(null);storage.removeItem(`app_offline_exchange_${activeChild}`);
                     if(data.record?.status==='verified')settleVerifiedOrder(data.record);
                     showToast('info','原申请已有最终结果，请查看历史记录。');refreshRecords();return;
@@ -848,6 +862,10 @@ export const ExchangePanel = ({
             location.assign(`/exchange-verify.html?family=${encodeURIComponent(syncCode)}&id=${encodeURIComponent(applyResult.applyId)}&secure=1`);return;
         }
         const parentPwd = readStoredString(storage.getItem('app_settings_password'));
+        if (!applyResult.isOffline && journal && !localStorage.getItem('parent_device_id') && !localStorage.getItem(`daka_device_id_v2:parent:${syncCode}`)) {
+            showToast('info', '本机未绑定家长，请用已绑定的家长设备扫码核销。');
+            return;
+        }
         let promptMsg = `【👨‍👩‍👧 家长当面核销确认】\n孩子申请兑换零花钱：¥${(applyResult.cnyAmount || targetCny).toFixed(2)} 元\n需扣减金元宝：${applyResult.goldAmount || neededGold} 个\n\n`;
         if (parentPwd) {
             promptMsg += '请家长确认已向孩子给付现金或转账，并输入家长管理密码确认核销：';
@@ -927,7 +945,7 @@ export const ExchangePanel = ({
     // 撤销待核销申请
     const handleCancelPending = async (applyIdToCancel) => {
         const id = applyIdToCancel || applyResult?.applyId;
-        if (!id) return;
+        if (!id || applying || !mode) return;
         setApplying(true);
 
         const clearLocal = () => {
@@ -935,15 +953,15 @@ export const ExchangePanel = ({
             setApplyResult(null);
             setApplying(false);
             setExchangeRecords(prev => {
-                const updated = prev.map(rec => rec.id === id || (applyResult?.verifyCode && rec.verifyCode === applyResult.verifyCode) ? { ...rec, status: 'cancelled' } : rec);
+                const updated = prev.map(rec => rec.id === id ? { ...rec, status: 'cancelled' } : rec);
                 try { storage.setItem(`app_exchange_records_history_${activeChild}`, JSON.stringify(updated)); } catch(e){}
                 return updated;
             });
             showToast('success', '已撤销该申请，您可以重新输入金额兑换！');
         };
 
-        // 如果是本地离线单、或单据已过期/历史已核销，直接在本地清理
-        if (applyResult?.isOffline || (id && id.startsWith('ex_local_')) || isStaleOrResolvedTicket(applyResult, activeChild, exchangeRecords)) {
+        // 只有本地离线单可以直接在本地清理
+        if (id.startsWith('ex_local_')) {
             clearLocal();
             return;
         }
@@ -956,7 +974,7 @@ export const ExchangePanel = ({
                 body: JSON.stringify({ applyId: id, syncCode: effectiveCode })
             }, 5000);
             const data = await resp.json().catch(() => ({}));
-            if (data.ok || (data.error && (data.error.includes('不存在') || data.error.includes('过期') || data.error.includes('已处理')))) {
+            if (data.ok) {
                 clearLocal();
                 refreshRecords();
             } else {
@@ -965,7 +983,8 @@ export const ExchangePanel = ({
             }
         } catch (e) {
             if (syncCode) {
-                showToast('error', `${e.message || '网络连接失败'}，未确认撤销云端申请；订单仍保留待核销。`);
+                showToast('error', `${e.message || '网络连接失败'}，未确认撤销云端申请，正在查询订单状态。`);
+                refreshRecords();
                 setApplying(false);
                 return;
             }
@@ -1162,11 +1181,12 @@ export const ExchangePanel = ({
                                             disabled={applying || (!applyResult.isOffline && !mode)}
                                             className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-sm shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"
                                         >
-                                            <span>{protectedFamily?'👨‍👩‍👧 打开家长授权核销 ➔':'👨‍👩‍👧 家长当面核销 · 立即扣减结清 ➔'}</span>
+                                            <span>{protectedFamily?'👨‍👩‍👧 打开家长授权核销 ➔':journal?'👨‍👩‍👧 当面核销（本机需绑定家长）':'👨‍👩‍👧 家长当面核销 · 立即扣减结清 ➔'}</span>
                                         </button>
                                         <div className="flex gap-2">
                                             <button
                                                 type="button"
+                                                disabled={applying || !mode}
                                                 onClick={() => handleCancelPending(applyResult.applyId)}
                                                 className="flex-1 py-2 rounded-xl bg-white text-rose-600 hover:bg-rose-50 font-black text-xs border border-rose-300 transition-colors flex items-center justify-center gap-1 shadow-xs"
                                             >
@@ -1503,31 +1523,8 @@ export const ExchangePanel = ({
                                                     {r.status === 'pending' && (
                                                         <button 
                                                             type="button" 
-                                                            onClick={async () => {
-                                                                try {
-                                                                    const effectiveCode = syncCode || 'local_' + activeChild;
-                                                                    const resp = await fetchWithTimeout(`${EXCHANGE_WORKER_URL}/api/exchange/cancel`, {
-                                                                        method: 'POST',
-                                                                        headers: { 'Content-Type': 'application/json' },
-                                                                        body: JSON.stringify({ applyId: r.id, syncCode: effectiveCode })
-                                                                    }, 6000);
-                                                                    const data = await resp.json();
-                                                                    if (data.ok) {
-                                                                        setExchangeRecords(prev => {
-                                                                            const updated = prev.map(rec => rec.id === r.id ? { ...rec, status: 'cancelled' } : rec);
-                                                                            try { storage.setItem(`app_exchange_records_history_${activeChild}`, JSON.stringify(updated)); } catch(e){}
-                                                                            return updated;
-                                                                        });
-                                                                        if (applyResult && applyResult.applyId === r.id) {
-                                                                            storage.removeItem(`app_offline_exchange_${activeChild}`);
-                                                                            setApplyResult(null);
-                                                                        }
-                                                                        showToast('success', '兑换已撤销');
-                                                                    } else {
-                                                                        showToast('error', data.error || '取消失败');
-                                                                    }
-                                                                } catch (e) { showToast('error', '网络错误'); }
-                                                            }} 
+                                                            disabled={applying || !mode}
+                                                            onClick={() => handleCancelPending(r.id)}
                                                             className="text-[10px] text-rose-500 bg-rose-50 hover:bg-rose-100 font-bold px-2 py-0.5 rounded-md border border-rose-200 transition-colors"
                                                         >
                                                             取消

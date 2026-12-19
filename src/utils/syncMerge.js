@@ -64,13 +64,13 @@ export function mergeSyncSnapshots(base, local, remote, { resolve = {}, mergeKey
         if(protectedRemote&&isSecretKey(key))continue;
         if(protectedRemote&&key==='app_authorized_parents_v1'){data[key]=remote[key];continue;}
         let b = own(base || {}, key), l = own(local || {}, key);const r = own(remote || {}, key);
-        if(key==='app_wheel_history' && (protectedRemote || [base,local,remote].some(snapshot=>snapshot?.[CLAIMS_KEY]))){
+        if(key==='app_wheel_history' && (protectedRemote || [base,local,remote].some(snapshot=>snapshot?.[CLAIMS_KEY]||snapshot?.app_wheel_history?.includes('-EXCHANGE-exj_')))){
             const cloud=decode(r), pin=raw=>{
                 const value=decode(raw);
                 if ((value!==missing && !object(value)) || (cloud!==missing && !object(cloud))) return raw;
                 const source=cloud===missing?{}:cloud;
                 const pinned=pinClaimHistory(value===missing?{}:value,source);
-                return JSON.stringify(protectedRemote?pinExchangeHistory(pinned,source):pinned);
+                return JSON.stringify(pinExchangeHistory(pinned,source,protectedRemote));
             };
             b=pin(b);l=pin(l);
         }

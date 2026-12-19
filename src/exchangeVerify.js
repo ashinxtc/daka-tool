@@ -1,111 +1,92 @@
-import {exchangeRequest} from './utils/exchangeTransport.js';
-import {SYNC_WORKER_URL, EXCHANGE_WORKER_URL} from './constants/api.js';
+import {exchangeRequest,linkedRequest} from './utils/exchangeTransport.js';
+import {SYNC_WORKER_URL} from './constants/api.js';
 import {getDeviceFingerprint} from './utils/deviceFingerprint.js';
-import {parentFetch} from './utils/deviceAccess.js';
+import {parentFetch,deviceAccess} from './utils/deviceAccess.js';
 
 const params=new URLSearchParams(location.search),family=params.get('family'),id=params.get('id');
-if(family||params.get('secure')==='1'||id?.startsWith('exs_')){
-    const button=document.getElementById('confirmBtn');button.disabled=true;
-    const message=document.createElement('p');message.setAttribute('role','status');button.before(message);
+const secure=id?.startsWith('exs_')||params.get('secure')==='1';
+if(params.has('family')||!id?.startsWith('ex_local_')){
+    const button=document.getElementById('confirmBtn');
+    const message=document.createElement('p');
+    message.setAttribute('role','status');
+    button.before(message);
+    const send=secure?exchangeRequest:linkedRequest;
+    const instructions=document.querySelector('#confirmState .footer-note');
+    let busy=false;
     const render=record=>{
+        if(!record||record.id!==id||(family&&record.syncCode&&record.syncCode!==family))
+            throw new Error('未找到本家庭的订单。');
         document.getElementById('childName').textContent=record.childName;
         document.getElementById('goldAmount').textContent=`${record.goldAmount} 金元宝`;
         document.getElementById('cnyAmount').textContent=`${record.cnyAmount} 元`;
         document.getElementById('rate').textContent=`${record.rate} 元/元宝`;
-        button.disabled=record.status!=='pending';button.textContent=record.status==='pending'?'确认已转账并核销':`订单状态：${{verified:'已核销',cancelled:'已取消',expired:'已过期'}[record.status]||'不可核销'}`;
-        message.textContent=record.status==='verified'?'核销成功，云端已扣款；孩子端同步后显示结余。':record.status==='pending'?'请确认金额和转账，再输入孩子设备上的核销码。':'订单已结束，不能再次核销。';
+        button.disabled=record.status!=='pending';
+        button.textContent=record.status==='pending'?'确认已转账并核销':`订单状态：${{verified:'已核销',cancelled:'已取消',expired:'已过期'}[record.status]||'不可核销'}`;
+        instructions.hidden=button.disabled;
+        message.textContent=record.status==='verified'?'核销成功，请勿重复转账。':record.status==='pending'?'请确认金额和转账，再输入孩子设备上的核销码。':'订单已结束，不能再次核销。';
+        return record.status;
     };
-    const checkParentDevice=async()=>{
-        if(!family)return;
-        try{
-            const res=await parentFetch(`${SYNC_WORKER_URL}?code=${encodeURIComponent(family)}`,{cache:'no-store'});
-            if(res.ok){
-                const data=await res.json();
-                let authConfig={devices:[],revokedDevices:{}};
-                try{if(data.app_authorized_parents_v1)authConfig=JSON.parse(data.app_authorized_parents_v1);}catch(e){}
-                const devices=authConfig.devices||[];
-                if(devices.length>0){
-                    let legacyId='';try{legacyId=JSON.parse(localStorage.getItem(`daka_device_access_v1:parent:${family}`)||'{}')?.id||'';}catch(e){}
-                    const localDevId=localStorage.getItem('parent_device_id')||localStorage.getItem(`daka_device_id_v2:parent:${family}`)||legacyId||'';
-                    const localFp=getDeviceFingerprint();
-                    const matched=devices.find(d=>{
-                        if(!d)return false;
-                        if(localDevId&&(d.deviceId===localDevId||(Array.isArray(d.authorizedDeviceIds)&&d.authorizedDeviceIds.includes(localDevId))))return true;
-                        if(localFp&&d.fingerprint===localFp)return true;
-                        return false;
-                    });
-                    const revoked=authConfig.revokedDevices||{};
-                    if(!matched||(localDevId&&revoked[localDevId])||(localFp&&revoked[localFp])){
-                        button.disabled=true;
-                        button.style.display='none';
-                        message.style.color='#ef4444';
-                        message.textContent='🔒 未受信任的家长设备：扫码核销仅限已绑定的家长手机。当前设备尚未完成家长绑定授权，无权执行核销。请使用电脑主程序【设置】→【家长专属手机看板】扫描绑定本手机后重试。';
-                        return false;
-                    }
-                }
-            }else{
-                button.disabled=true;
-                button.style.display='none';
-                message.style.color='#ef4444';
-                message.textContent='🔒 未授权设备：此设备未通过家庭授权，无权核销。';
-                return false;
-            }
-        }catch(e){
-            button.disabled=true;
-            button.style.display='none';
-            message.style.color='#ef4444';
-            message.textContent='🔒 未受信任的家长设备：校验授权失败，无权核销。';
-            return false;
-        }
-        return true;
-    };
-    const load=async()=>{
-        if(!family||!id)throw new Error('缺少家庭或订单信息，请重新扫码。');
-        let record;
-        if(id.startsWith('exs_')){
-            const data=await exchangeRequest(family,'order',{role:'parent',id});
-            record=data.record;
-        }else{
-            try{
-                const res=await fetch(`${EXCHANGE_WORKER_URL}/api/exchange/order?id=${encodeURIComponent(id)}`,{cache:'no-store'});
-                if(res.ok){
-                    const data=await res.json();
-                    record=data.record;
-                }
-            }catch(e){}
-            if(!record){
-                record={
-                    childName: decodeURIComponent(params.get('child') || '孩子'),
-                    goldAmount: params.get('gold') || '—',
-                    cnyAmount: params.get('cny') || '—',
-                    rate: params.get('rate') || '—',
-                    status: 'pending'
-                };
-            }
-        }
-        render(record);
-        await checkParentDevice();
-    };
-    load().catch(e=>{message.textContent=e.message;});
-    button.addEventListener('click',async()=>{
-        const verifyCode=prompt('请输入孩子设备上显示的核销码：');if(!verifyCode)return;
+    // Older gateways do not check the parent binding when reading a ticket.
+    async function checkLegacyParent(family){
+        if(!family)throw new Error('缺少家庭信息，请重新扫码。');
+        if(family.startsWith('local_'))return;
+        const res=await parentFetch(`${SYNC_WORKER_URL}?code=${encodeURIComponent(family)}`,{cache:'no-store'});
+        if(!res.ok)throw new Error('未通过家庭授权，请检查家长设备绑定。');
+        const auth=JSON.parse((await res.json()).app_authorized_parents_v1||'{}');
+        if(!auth.devices?.length)return;
+        const device=localStorage.getItem('parent_device_id')||deviceAccess.credential(family,'parent').id;
+        const fp=getDeviceFingerprint();
+        const bound=auth.devices.find(d=>d.deviceId===device||d.authorizedDeviceIds?.includes(device)||(fp&&d.fingerprint===fp));
+        if(!bound||[device,fp].filter(Boolean).some(k=>auth.revokedDevices?.[k]&&!(bound.authorizedAtByIdentity?.[k]>auth.revokedDevices[k])))
+            throw new Error('未通过家长授权，请使用已绑定的家长设备扫码。');
+    }
+    async function load(){
+        if(busy)return;
+        busy=true;
         button.disabled=true;
+        instructions.hidden=true;
+        button.textContent='正在查询订单…';
+        message.textContent='';
         try{
-            let record;
-            if(id.startsWith('exs_')){
-                const data=await exchangeRequest(family,'verify',{role:'parent',body:{applyId:id,verifyCode:verifyCode.trim()}});
-                record=data.record;
-            }else{
-                const res=await fetch(`${EXCHANGE_WORKER_URL}/api/exchange/verify`,{
-                    method:'POST',
-                    headers:{'Content-Type':'application/json'},
-                    body:JSON.stringify({applyId:id,verifyCode:verifyCode.trim()})
-                });
-                const data=await res.json();
-                if(!res.ok||!data.ok)throw new Error(data.error||'核销失败，请检查核销码。');
-                record=data.record;
+            if(!id||(!family&&(secure||!id.startsWith('ex_'))))throw new Error('缺少家庭或订单信息，请重新扫码。');
+            let data;
+            try{
+                data=await send(family,'order',{role:'parent',id});
+            }catch(error){
+                // A pre-journal gateway may only expose the family list.
+                if(!family||secure||id.startsWith('exj_')||error.status!==404)throw error;
+                const list=await linkedRequest(family,'status',{role:'parent'});
+                data={record:list.records?.find(r=>r.id===id)};
             }
-            render(record);
-        }catch(e){message.textContent=`${e.message} 未确认成功，请刷新查询或重试。`;button.disabled=false;}
+            if(!secure&&!data.exchangeJournal)await checkLegacyParent(family||data.record?.syncCode);
+            return render(data.record);
+        }catch(error){
+            button.textContent='订单状态未确认';
+            message.textContent=`${error.message} 请刷新查询，勿重复转账。`;
+        }finally{busy=false;}
+    }
+    button.addEventListener('click',async()=>{
+        if(busy||button.disabled)return;
+        const verifyCode=prompt('请输入孩子设备上显示的核销码：')?.trim();
+        if(!verifyCode)return;
+        busy=true;
+        button.disabled=true;
+        let failure;
+        try{
+            const data=await send(family,'verify',{role:'parent',body:{applyId:id,verifyCode}});
+            if(!data.ok||data.record?.status!=='verified')throw new Error('核销结果异常。');
+            render(data.record);
+        }catch(error){failure=error;}
+        finally{busy=false;}
+        if(failure){
+            const status=await load();
+            if(status==='verified')
+                message.textContent='核销成功，请勿重复转账。首次请求未确认成功，已通过查询核实。';
+            else if(!status||status==='pending')
+                message.textContent=`${failure.message} 未确认成功，请刷新查询，勿重复转账。`;
+        }
     });
+    window.addEventListener('pageshow',event=>{if(event.persisted)load();});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
+    load();
 }

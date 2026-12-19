@@ -2963,7 +2963,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                         type = 'income';
                     } else if (key.includes('EXCHANGE')) {
                         // key 格式: child-EXCHANGE-ex_timestamp_random
-                        const tsMatch = key.match(/ex_(\d{13})/);
+                        const tsMatch = key.match(/exj?_(\d{13})/);
                         const ts = tsMatch ? parseInt(tsMatch[1], 10) : NaN;
                         date = isNaN(ts) ? '' : tsToLocalDateKey(ts);
                         name = '兑换零花钱';
@@ -5306,7 +5306,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 const projected = projectAccounting(mergedValue('app_wheel_history'), receipts, escrows);
                 const remoteHistory=JSON.parse(cloudData.app_wheel_history||'{}');
                 const pinned=cloudData[CLAIMS_KEY]||localSnapshot[CLAIMS_KEY]?pinClaimHistory(projected,remoteHistory):projected;
-                const projectedHistory=protectedSnapshot(cloudData)?pinExchangeHistory(pinned,remoteHistory):pinned;
+                const projectedHistory=pinExchangeHistory(pinned,remoteHistory,protectedSnapshot(cloudData));
                 const projectedStats = reconcileDeductionStats(mergedValue('app_stats_v1'), receipts);
                 for (const [key, value] of [['app_wheel_history', projectedHistory], ['app_stats_v1', projectedStats]]) {
                     if (JSON.stringify(value) !== JSON.stringify(mergedValue(key))) {

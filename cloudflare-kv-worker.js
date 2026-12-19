@@ -1,5 +1,6 @@
 // Production's sync-code/KV protocol. Its original, unprefixed Durable Objects
-// are archives. Only the new per-family claim journal may be opened here.
+// are archives. Only the new per-family settlement journal may be opened here.
+import {readExchangeAction,processExchange,projectExchanges,removeMembers} from './server/linked-exchange.js';
 import {AccessError} from './server/family-access.js';
 import {reconcileReading} from './server/reading-sync.js';
 import {readClaimAction,identifyLinked,applyClaimAction} from './server/family-claims.js';
@@ -17,6 +18,20 @@ const response=(data,status=200)=>new Response(typeof data==='string'?data:JSON.
 const ttl=90*86400;
 const journalName=code=>'claims/v1/'+code; // "/" is never valid in a family code.
 const headKey='claims:head';
+const exchangeKey='exchange-v1';
+
+async function readOrders(store,head) {
+    const orders=head?.exchange?await readSnapshot(store,exchangeKey):[];
+    if(!Array.isArray(orders))throw new Error('Missing exchange journal');
+    return orders;
+}
+async function journals(store) {
+    const head=await store.get(headKey);
+    const state=head?.serial!=null?await readSnapshot(store,head.serial):null;
+    const orders=await readOrders(store,head);
+    if(head?.serial!=null&&!state)throw new Error('Missing claim journal');
+    return {head,state,orders};
+}
 const fail=(status,code,error)=>response({error,code},status);
 
 export default {
@@ -27,8 +42,12 @@ export default {
         if(!code || code.length<4 || code.length>32)return fail(400,'INVALID_CODE','同步码长度需为 4-32 个字符');
         if(!/^[\w一-鿿-]+$/.test(code))return fail(400,'INVALID_CODE','同步码只能包含字母、数字、中文、连字符或下划线');
         if(request.method==='GET' && pathname==='/claims')return response({feature:CLAIMS_PROTOCOL});
-        if(!['/','/ts','/bak','/claims'].includes(pathname))return fail(404,'NOT_FOUND','未找到接口');
-        if(request.method!=='GET' && !(request.method==='POST' && ['/', '/claims'].includes(pathname)))
+        if(request.method==='GET'&&pathname==='/auth/mode')
+            return response({required:false,exchangeJournal:!code.startsWith('local_')||!!await env.DAKA_SYNC.get('sync:'+code)});
+        const exchange=/^\/exchange\/(apply|verify|cancel|status|order)$/.test(pathname);
+        if(!exchange&&!['/','/ts','/bak','/claims'].includes(pathname))return fail(404,'NOT_FOUND','未找到接口');
+        if(exchange?request.method!==(['/exchange/status','/exchange/order'].includes(pathname)?'GET':'POST')
+            :request.method!=='GET' && !(request.method==='POST' && ['/', '/claims'].includes(pathname)))
             return fail(405,'METHOD','请求方式无效');
         try {
             const id=env.SYNC_FAMILIES.idFromName(journalName(code));
@@ -38,17 +57,18 @@ export default {
 };
 
 // Every paid record produces precisely one deterministic entry. A legacy
-// snapshot can change ordinary history, never the server-owned claim subset.
-function project(data,state,ts) {
+// snapshot can change ordinary history, never the server-owned settlement entries.
+function project(data,state,ts,orders=[]) {
     const history=JSON.parse(data.app_wheel_history || '{}');
     if(!history || typeof history!=='object' || Array.isArray(history))throw new AccessError(409,'CLAIM_LEDGER','账本数据异常，请先同步。');
     for(const key of Object.keys(history))if(isClaimKey(key))delete history[key];
     if(state) {
         for(const r of state.records)if(r.status==='paid')history[claimKey(r)]=r.actual;
         data[CLAIMS_KEY]=JSON.stringify(state);
-        data._syncTs=Math.max(ts,Number(data._syncTs)||0);
     }else delete data[CLAIMS_KEY];
-    if(data.app_wheel_history || state)data.app_wheel_history=JSON.stringify(history);
+    projectExchanges(history,orders);
+    if(state||orders.length)data._syncTs=Math.max(ts,Number(data._syncTs)||0);
+    if(data.app_wheel_history || state || orders.length)data.app_wheel_history=JSON.stringify(history);
     return data;
 }
 
@@ -68,6 +88,7 @@ export class SyncFamily {
     constructor(ctx,env) {
         this.ctx=ctx;
         this.kv=env.DAKA_SYNC;
+        this.exchangeKV=env.EXCHANGE_KV;
         this.namespace=env.SYNC_FAMILIES;
         this.queue=Promise.resolve();
     }
@@ -86,20 +107,25 @@ export class SyncFamily {
         await this.ctx.storage.transaction(async tx=>{
             const head=await tx.get(headKey);
             if(head && head.expires<=Date.now()){
-                await deleteSnapshot(tx,head.serial);
+                if(head.serial!=null)await deleteSnapshot(tx,head.serial);
+                if(head.exchange)await deleteSnapshot(tx,exchangeKey);
                 await tx.delete(headKey);
             }
         });
     }
-    async save(tx,state,ts,previous) {
-        // Store the claims only. Neither the sync code, profile nor family
+    async save(tx,state,ts,previous,changedOrders) {
+        // Store only settlement records. Neither the sync code, profile nor family
         // snapshot is copied to this journal. Use the same retention as KV.
         const expires=Date.now()+ttl*1000;
-        if(previous?.serial!==state.serial){
+        if(state&&previous?.serial!==state.serial){
             await writeSnapshot(tx,state.serial,state);
-            if(previous)await deleteSnapshot(tx,previous.serial);
+            if(previous?.serial!=null)await deleteSnapshot(tx,previous.serial);
         }
-        await tx.put(headKey,{serial:state.serial,ts,expires});
+        if(changedOrders){
+            if(previous?.exchange)await deleteSnapshot(tx,exchangeKey);
+            await writeSnapshot(tx,exchangeKey,changedOrders);
+        }
+        await tx.put(headKey,{serial:state?.serial??null,exchange:!!(changedOrders||previous?.exchange),ts,expires});
         await tx.setAlarm(expires);
     }
     async serve(request,url,key) {
@@ -116,28 +142,35 @@ export class SyncFamily {
         }
         const action=url.pathname==='/claims'?await readClaimAction(request):null;
         const raw=await this.kv.get(key);
-        if(action) {
-            if(!raw)return fail(409,'MISSING_FAMILY','请先同步家庭数据再申领。');
+        if(action||url.pathname.startsWith('/exchange/')) {
+            if(!raw)return fail(409,'MISSING_FAMILY','请先同步家庭数据。');
             const base=JSON.parse(raw);
-            const user=identifyLinked(request,base,action.parent);
+            const user=action?identifyLinked(request,base,action.parent):null;
+            const exchange=action?null:await readExchangeAction(request,url,base,this.exchangeKV);
+            if(exchange&&request.method==='GET'){
+                // Order polling needs no copy of the claim ledger or balance calculation.
+                const orders=await readOrders(store,await store.get(headKey));
+                return response(processExchange(base,orders,exchange,Date.now()));
+            }
             return store.transaction(async tx=>{
-                const head=await tx.get(headKey);
-                const state=head?await readSnapshot(tx,head.serial):null;
-                if(head&&!state)throw new Error('Missing journal');
-                const snapshot=project({...base},state,head?.ts||0);
-                const receipt=applyClaimAction(snapshot,action.body,user,Date.now());
-                if(!receipt.replayed)await this.save(tx,readClaims(snapshot[CLAIMS_KEY]),
-                    Math.max(Date.now(),(Number(snapshot._syncTs)||0)+1),head);
+                const {head,state,orders}=await journals(tx);
+                const snapshot=project({...base},state,head?.ts||0,orders);
+                const now=Date.now(),ts=Math.max(now,(Number(snapshot._syncTs)||0)+1);
+                if(exchange){
+                    const receipt=processExchange(snapshot,orders,exchange,now);
+                    if(!receipt.replayed)await this.save(tx,state,ts,head,orders);
+                    return response(receipt);
+                }
+                const receipt=applyClaimAction(snapshot,action.body,user,now);
+                if(!receipt.replayed)await this.save(tx,readClaims(snapshot[CLAIMS_KEY]),ts,head);
                 return response(receipt);
             });
         }
 
-        const head=await store.get(headKey);
-        const state=head?await readSnapshot(store,head.serial):null;
-        if(head&&!state)throw new Error('Missing journal');
+        const {head,state,orders}=await journals(store);
         if(request.method==='GET'){
             if(!raw)return fail(404,'MISSING_FAMILY','未找到数据，请先在其他设备上传');
-            return response(state?project(JSON.parse(raw),state,head.ts):raw);
+            return response(head?project(JSON.parse(raw),state,head.ts,orders):raw);
         }
         let data;
         try{data=await request.json();}catch{return fail(400,'INVALID_DATA','请求体不是合法 JSON');}
@@ -148,14 +181,16 @@ export class SyncFamily {
         if(!old && head && head.expires>Date.now())return fail(409,'RETRY_SYNC','尚未确认家庭状态，请稍后重试。');
         const current=state && old?omitClaimMembers(state,removed):null;
         let ts=typeof data._syncTs==='number'?data._syncTs:Date.now();
-        if(current)ts=Math.max(ts,head.ts+1,Number(old._syncTs||0)+1);
-        if(current || CLAIMS_KEY in data || data.app_wheel_history?.includes('-CLAIM-gc_'))project(data,current,ts);
+        const changedOrders=old&&orders.length&&removed.size?removeMembers(orders,removed):null;
+        if(old&&head)ts=Math.max(ts,head.ts+1,Number(old._syncTs||0)+1);
+        if(current||orders.length||CLAIMS_KEY in data||/-CLAIM-gc_|-EXCHANGE-exj_/.test(data.app_wheel_history))
+            project(data,current,ts,changedOrders||orders);
         if(old){
-            const backup=state?JSON.stringify(project(old,state,head.ts)):raw;
+            const backup=head?JSON.stringify(project(old,state,head.ts,orders)):raw;
             try{await this.kv.put(key+':bak',backup,{expirationTtl:ttl});}catch{/* Existing best-effort backup policy. */}
         }
         await this.kv.put(key,JSON.stringify(data),{expirationTtl:ttl,metadata:{ts}});
-        if(current)await store.transaction(tx=>this.save(tx,current,ts,head));
+        if(old&&head)await store.transaction(tx=>this.save(tx,current,ts,head,changedOrders));
         return response({ok:true,ts});
     }
 }

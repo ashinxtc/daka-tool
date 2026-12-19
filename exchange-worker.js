@@ -141,14 +141,14 @@ function beijingWeekStartKey() {
 }
 
 // 读取/更新限额配置
-async function handleLimitsGet(request, env) {
+async function handleLimitsGet(request, env, exchangeJournal=false) {
     const url = new URL(request.url);
     const syncCode = url.searchParams.get('code');
     if (!syncCode) return json({ error: '缺少同步码' }, 400);
     const limits = await getLimits(env, syncCode);
     // pinHash 不回传给客户端
     const { pinHash, ...pub } = limits;
-    return json({ ok: true, limits: pub, protected: !!pinHash });
+    return json({ ok: true, limits: pub, protected: !!pinHash, ...(exchangeJournal?{exchangeJournal:true}:{}) });
 }
 
 async function handleLimitsSet(request, env) {
@@ -403,7 +403,7 @@ export default {
                 headers: {
                     'Access-Control-Allow-Origin': '*',
                     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+                    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id, X-Device-Role',
                 }
             });
         }
@@ -424,17 +424,20 @@ export default {
                 // Old printed tickets carry only an ID. Consult its family solely to
                 // authorize the route, never expose the record before that check.
                 const orderId=url.searchParams.get('id')||body.applyId;
-                if(orderId){const raw=await env.EXCHANGE_KV.get(`exchange:${orderId}`);if(raw){const actual=JSON.parse(raw).syncCode;if(family&&family!==actual)return json({error:'订单不属于此家庭。'},403);family=actual;}}
+                if(orderId&&!orderId.startsWith('exj_')){const raw=await env.EXCHANGE_KV.get(`exchange:${orderId}`);if(raw){const actual=JSON.parse(raw).syncCode;if(family&&family!==actual)return json({error:'订单不属于此家庭。'},403);family=actual;}}
                 if(!family)return json({error:'缺少家庭信息，请重新打开订单。'},400);
                 const mode=await env.SYNC_SERVICE.fetch(`https://sync.internal/auth/mode?code=${encodeURIComponent(family)}`);
                 if(!mode.ok)return json({error:'无法确认家庭权限，已暂停兑换。'},503);
                 const info=await mode.json();
                 if(typeof info.required!=='boolean')return json({error:'家庭权限响应无效。'},503);
-                if(info.required){
+                if(info.exchangeJournal&&!info.required&&path==='/api/limits'&&request.method==='GET')
+                    return await handleLimitsGet(request,env,true);
+                if(info.required||(info.exchangeJournal&&path.startsWith('/api/exchange/'))){
                     const op=path==='/api/limits'?'limits':path.split('/').pop();
                     const target=new URL(`https://sync.internal/exchange/${op}`);target.searchParams.set('code',family);
                     if(url.searchParams.has('id'))target.searchParams.set('id',url.searchParams.get('id'));
                     const reply=await env.SYNC_SERVICE.fetch(new Request(target,request));
+                    if(!info.required)return reply;
                     const response=new Response(reply.body,reply);response.headers.set('Access-Control-Allow-Origin','*');response.headers.set('Access-Control-Expose-Headers','X-Family-Auth');response.headers.set('X-Family-Auth','required');return response;
                 }
             }

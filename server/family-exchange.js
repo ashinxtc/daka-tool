@@ -14,8 +14,9 @@ export class FamilyExchange{
         if(!['GET','POST'].includes(request.method)||(['apply','verify','cancel'].includes(op)&&request.method!=='POST')||(['order','status'].includes(op)&&request.method!=='GET'))fail(405,'METHOD','请求方法无效。');
         if(f.env.EXCHANGE_MODE!=='preview'||f.env.SYNC_MODE!=='active')fail(503,'EXCHANGE_PAUSED','安全兑换尚未启用，请保留当前订单。');
         const roles=op==='limits'&&request.method==='POST'?['owner']:op==='verify'?['parent']:op==='apply'?['main']:['main','parent','owner'];
-        await f.access.authorize(request,roles);
+        // Consume the bounded body before a 401/403 can close a still-uploading connection.
         const body=request.method==='POST'?await readSmallJson(request):{};
+        await f.access.authorize(request,roles);
         if(body.syncCode!==undefined&&body.syncCode!==code)fail(400,'FAMILY_MISMATCH','家庭信息不一致。');
         await f.initialize(code);
         let market=null;

@@ -132,7 +132,7 @@
             </div>
             <div class="highlight" id="cnyAmount">— 元</div>
             <p class="footer-note">请核对上方信息，确认已通过微信/支付宝向孩子转账后，点击下方按钮完成核销。</p>
-            <button class="btn btn-primary" id="confirmBtn">✅ 确认已转账</button>
+            <button class="btn btn-primary" id="confirmBtn" disabled>✅ 确认已转账</button>
         </div>
 
         <div class="success-state" id="successState">
@@ -148,87 +148,27 @@
     </div>
 
     <script type="module">
-        import {EXCHANGE_WORKER_URL} from "/src/constants/api.js";
-        (function() {
-            var params = new URLSearchParams(window.location.search);
-            if(params.has('family')||params.get('secure')==='1'||(params.get('id')||'').startsWith('exs_'))return;
-            var applyId = params.get('id') || '';
-            var childName = params.get('child') ? decodeURIComponent(params.get('child')) : '—';
-            var goldAmount = params.get('gold') || '—';
-            var cnyAmount = params.get('cny') || '—';
-            var rate = params.get('rate') || '—';
-
-            document.getElementById('childName').textContent = childName;
-            document.getElementById('goldAmount').textContent = goldAmount + ' 金元宝';
-            document.getElementById('cnyAmount').textContent = cnyAmount + ' 元';
-            document.getElementById('rate').textContent = rate + ' 分/元宝';
-
-            var confirmState = document.getElementById('confirmState');
-            var successState = document.getElementById('successState');
-            var card = document.getElementById('card');
-            var confirmBtn = document.getElementById('confirmBtn');
-
-            var isOffline = params.get('offline') === '1' || applyId.indexOf('ex_local_') === 0;
-            var expectedCode = params.get('code') || '';
-
-            var WORKER_URL = EXCHANGE_WORKER_URL;
-
-            confirmBtn.addEventListener('click', function() {
-                if (!applyId) {
-                    alert('缺少兑换参数，请从主程序重新打开。');
-                    return;
-                }
-                confirmBtn.disabled = true;
-                confirmBtn.textContent = '处理中...';
-
-                // 需要核销码 — 先获取兑换记录中的核销码
-                // 用户需要在 APP 端查看核销码并输入
-                var code = prompt('请输入 APP 上显示的 4 位核销码：');
-                if (!code) {
-                    confirmBtn.disabled = false;
-                    confirmBtn.textContent = '✅ 确认已转账';
-                    return;
-                }
-
-                // 离线单据验证分支
-                if (isOffline) {
-                    if (expectedCode && code.trim() !== expectedCode.trim()) {
-                        alert('核销码不匹配，请核对孩子手机上的 4 位核销码！');
-                        confirmBtn.disabled = false;
-                        confirmBtn.textContent = '✅ 确认已转账';
-                        return;
-                    }
-                    confirmState.classList.add('hidden');
-                    successState.classList.add('visible');
-                    card.classList.add('success');
-                    document.getElementById('displayCode').textContent = code.trim();
-                    document.getElementById('verifyTime').textContent = '核销时间：' + new Date().toLocaleString('zh-CN');
-                    return;
-                }
-
-                fetch(WORKER_URL + '/api/exchange/verify', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ applyId: applyId, verifyCode: code.trim() })
-                }).then(function(r) { return r.json(); }).then(function(data) {
-                    if (data.ok) {
-                        confirmState.classList.add('hidden');
-                        successState.classList.add('visible');
-                        card.classList.add('success');
-                        document.getElementById('displayCode').textContent = code.trim();
-                        document.getElementById('verifyTime').textContent = '核销时间：' + new Date().toLocaleString('zh-CN');
-                    } else {
-                        alert(data.error || '核销失败，请检查核销码。');
-                        confirmBtn.disabled = false;
-                        confirmBtn.textContent = '✅ 确认已转账';
-                    }
-                }).catch(function() {
-                    alert('网络连接超时，请重试或在孩子手机上当面完成核销。');
-                    confirmBtn.disabled = false;
-                    confirmBtn.textContent = '✅ 确认已转账';
-                });
+        // Only an explicitly local ticket can be displayed without an order lookup.
+        const params = new URLSearchParams(location.search);
+        if (!params.has('family') && params.get('id')?.startsWith('ex_local_')) {
+            for (const [field, param, unit] of [['childName','child',''],['goldAmount','gold',' 金元宝'],
+                ['cnyAmount','cny',' 元'],['rate','rate',' 分/元宝']]) {
+                document.getElementById(field).textContent = (params.get(param) || '—') + unit;
+            }
+            const button = document.getElementById('confirmBtn');
+            button.disabled = !params.get('code');
+            button.addEventListener('click', () => {
+                const code = prompt('请输入 APP 上显示的 4 位核销码：')?.trim();
+                if (!code) return;
+                if (code !== params.get('code')) return alert('核销码不匹配，请核对孩子手机上的 4 位核销码！');
+                button.disabled = true;
+                document.getElementById('confirmState').classList.add('hidden');
+                document.getElementById('successState').classList.add('visible');
+                document.getElementById('card').classList.add('success');
+                document.getElementById('displayCode').textContent = code;
+                document.getElementById('verifyTime').textContent = '核销时间：' + new Date().toLocaleString('zh-CN');
             });
-        })();
+        }
     </script>
     <script type="module" src="/src/exchangeVerify.js"></script>
 </body>

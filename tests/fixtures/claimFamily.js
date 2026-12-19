@@ -2,13 +2,13 @@ import {Miniflare} from 'miniflare';
 import {mintActivation,randomToken} from '../../server/family-access.js';
 
 const secret='local-sample-gold-claims-integration-only';
-export function claimsWorker(secure=true,kvProduction=false) {
+export function claimsWorker(secure=true,kvProduction=false,persistence={}) {
     return new Miniflare({
-        modules:true,modulesRules:[{type:'ESModule',include:['**/*.js']}],
+        ...persistence,modules:true,modulesRules:[{type:'ESModule',include:['**/*.js']}],
         scriptPath:kvProduction?'cloudflare-kv-worker.js':'cloudflare-worker.js',
         compatibilityDate:kvProduction?'2024-01-01':'2026-07-30',
         durableObjects:{SYNC_FAMILIES:{className:'SyncFamily',useSQLite:true}},
-        kvNamespaces:['DAKA_SYNC'],
+        kvNamespaces:['DAKA_SYNC','EXCHANGE_KV'],
         bindings:kvProduction?{}:{SYNC_MODE:'active',AUTH_MODE:secure?'enforced':'legacy',AUTH_BOOTSTRAP_SECRET:secret}
     });
 }
