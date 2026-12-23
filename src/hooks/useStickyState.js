@@ -37,7 +37,8 @@ export const useStickyState = (defaultValue, key) => {
         const committed = externallyCommitted.current;
         externallyCommitted.current = NO_EXTERNAL_COMMIT;
         if (committed !== NO_EXTERNAL_COMMIT && Object.is(committed, value)) return;
-        if (typeof window !== 'undefined' && window._syncReloading) return; // 同步重载期间不写入，防止覆盖云端数据
+        // Only the exact value just read from storage is an echo. A user edit
+        // in the same render or immediately after a pull must enter the queue.
         if (timerRef.current) clearTimeout(timerRef.current);
         if (typeof window !== 'undefined') {
             window._pendingWrites[key] = value; // 注册 pending 写入

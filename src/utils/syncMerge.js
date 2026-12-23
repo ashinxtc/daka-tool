@@ -1,6 +1,7 @@
 import {isSecretKey} from '../../shared/access-policy.js';
 import {pinExchangeHistory} from '../../shared/gold-balance.js';
 import {CLAIMS_KEY,pinClaimHistory} from '../../shared/gold-claims.js';
+import {mergeEarlyBird, mergeWeekend} from '../../shared/checkin-streaks.js';
 // Baselines belong to the snapshot actually read; wall clocks never pick a winner.
 export const protectedSnapshot = snapshot => {
     try{return JSON.parse(snapshot?.app_authorized_parents_v1||'null')?.securityVersion===1;}catch{return false;}
@@ -24,11 +25,17 @@ export function mergeSyncSnapshots(base, local, remote, { resolve = {}, mergeKey
     const protectedRemote=protectedSnapshot(remote);
     const conflicts = [];
     const merge = (b, l, r, path) => {
+        if (path[0] === 'app_achievements_v1' && path.length === 3 &&
+            ['early_bird','weekend_warrior'].includes(path[2]) && l !== missing && r !== missing) return r;
         if (equal(l, b)) return r;
         if (equal(r, b) || equal(l, r)) return l;
         if (object(l) && object(r) && (object(b) || b === missing)) {
-            const result = {};
+            // Resolve dated streak fields as one unit. Unrelated statistics
+            // still use the ordinary three-way conflict rules.
+            const result = path[0] === 'app_stats_v1' && path.length === 2
+                ? { ...mergeEarlyBird(l,r), ...mergeWeekend(l,r) } : {};
             for (const k of new Set([...Object.keys(b === missing ? {} : b), ...Object.keys(l), ...Object.keys(r)])) {
+                if (Object.prototype.hasOwnProperty.call(result,k)) continue;
                 const v = merge(b === missing ? missing : own(b, k), own(l, k), own(r, k), [...path, k]);
                 if (v !== missing) Object.defineProperty(result, k, { value: v, enumerable: true, writable: true, configurable: true });
             }

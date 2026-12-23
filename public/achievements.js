@@ -368,6 +368,7 @@ AchievementSystem.checkAchievements = (triggerType, context, data) => {
     }
 
     const tryUnlock = (badgeId) => {
+        if (triggerType === 'early_bird' && badgeId !== 'early_bird') return;
         if (!currentAchievements[badgeId] && !newUnlocked.includes(badgeId)) {
             const badgeInfo = BADGES.find(b => b.id === badgeId);
             if (badgeInfo) {
@@ -392,7 +393,7 @@ AchievementSystem.checkAchievements = (triggerType, context, data) => {
 
     if (maxGapDays > 3 && triggerType === 'checkin') tryUnlock('return_king');
 
-    const earlyStreak = stats[activeChild]?.earlyBirdStreak ?? 0;
+    const earlyStreak = Math.max(stats[activeChild]?.earlyBirdStreak ?? 0, stats[activeChild]?.earlyBirdBestStreak ?? 0);
     if (context.currentEarlyStreak >= 3 || earlyStreak >= 3) tryUnlock('early_bird');
 
     if (triggerType === 'checkin') {
@@ -707,7 +708,7 @@ AchievementSystem.checkAchievements = (triggerType, context, data) => {
         result.milestones = newUnlocked.map(badgeId => {
             const b = BADGES.find(i => i.id === badgeId);
             return {
-                id: `achieve-${badgeId}-${Date.now()}`,
+                id: badgeId === 'early_bird' ? `achieve-early_bird-${activeChild}` : `achieve-${badgeId}-${Date.now()}`,
                 type: 'achievement',
                 date: today,
                 timestamp: Date.now(),

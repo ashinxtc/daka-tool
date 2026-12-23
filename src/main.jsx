@@ -10,6 +10,8 @@ import { isIOSSafari, isPWAStandalone } from './utils/platform';
 import { getCheckinEntries, getCheckinMinutes, getCheckinUnits, getCheckinSessionCount, getTaskTotalMinutes, getTaskTotalSessions } from './utils/checkin';
 import { isHabitTask, isReadingTask, isCalendarTask, makeCheckinTombstoneKey, parseCheckinTombstoneKey, isHistoryKeyTombstoned } from './utils/checkinSync';
 import { getLocalDateKey, dateKeySubtractDays, dateObjToLocalKey, tsToLocalDateKey, getDatesInRange, getMonthDates } from './utils/date';
+import { earlyBirdProgress, mergeEarlyBird, mergeWeekend } from '../shared/checkin-streaks.js';
+import { historicalMornings, recordMorning } from './utils/earlyBird.js';
 import { COLOR_PALETTES, BASE_THEME_IDS } from './data/themes';
 import { WECOM_API_URL, EXCHANGE_WORKER_URL, SYNC_WORKER_URL, verificationPageUrl, pushApiUrl } from './constants/api';
 import { SettingsModal, LowPerfToggle } from './components/modals/SettingsModal';
@@ -4296,7 +4298,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
             };
 
             // 两层字典合并（如成就 { child: { achId: date } }）：按 child 分别做扁平并集
-            const mergeTwoLevelDict = (localObj, cloudObj) => {
+            const mergeTwoLevelDict = (localObj, cloudObj, key) => {
                 const merged = {};
                 const children = new Set([...Object.keys(localObj), ...Object.keys(cloudObj)]);
                 let localChanged = false, cloudChanged = false;
@@ -4312,6 +4314,17 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     }
                     const l = localObj[child] || {}, c = cloudObj[child] || {};
                     const r = mergeFlatDict(l, c);
+                    // The first award persisted by the family is final. Do not
+                    // keep uploading a second device's later unlock date.
+                    if (key === 'app_achievements_v1') {
+                        for (const id of ['early_bird', 'weekend_warrior']) {
+                            if (c[id] && c[id] !== r.merged[id]) {
+                                r.merged[id] = c[id];
+                                r.localChanged = true;
+                                r.cloudChanged = JSON.stringify(r.merged) !== JSON.stringify(c);
+                            }
+                        }
+                    }
                     merged[child] = r.merged;
                     if (r.localChanged) localChanged = true;
                     if (r.cloudChanged) cloudChanged = true;
@@ -4789,7 +4802,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                         const lDict = isLObj ? lVal : {};
                         const cDict = isCObj ? cVal : {};
                         const r = mergeFlatDict(lDict, cDict);
-                        merged[k] = r.merged;
+                        merged[k] = { ...r.merged, ...mergeEarlyBird(lDict, cDict), ...mergeWeekend(lDict, cDict) };
                         if (lDict.parent_deduction_spent !== undefined || cDict.parent_deduction_spent !== undefined) {
                             const contribution = Math.max(lDict.parent_deduction_spent || 0, cDict.parent_deduction_spent || 0);
                             merged[k].parent_deduction_spent = contribution;
@@ -5142,7 +5155,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                         result = MERGEABLE_NESTED_KEYS.has(key)
                             ? mergeCheckins(localObj, cloudObj)
                             : MERGEABLE_TWO_LEVEL_KEYS.has(key)
-                            ? mergeTwoLevelDict(localObj, cloudObj)
+                            ? mergeTwoLevelDict(localObj, cloudObj, key)
                             : mergeFlatDict(localObj, cloudObj);
                     }
                     return { value: JSON.stringify(result.merged), localChanged: result.localChanged, cloudChanged: result.cloudChanged };
@@ -5366,9 +5379,33 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
 
             // 并发锁（修复 Bug5）
             const syncLockRef = React.useRef(false);
+            const pendingSyncRef = React.useRef(null);
             const saveCheckinLockRef = React.useRef(false);
-            const acquireSyncLock = () => { if (syncLockRef.current) return false; syncLockRef.current = true; return true; };
-            const releaseSyncLock = () => { syncLockRef.current = false; };
+            const acquireSyncLock = (operation) => {
+                if (!syncLockRef.current) {
+                    syncLockRef.current = true;
+                    return true;
+                }
+                // Polling skips a busy connection. Explicit updates (e.g. a
+                // check-in or settlement) must survive a concurrent request.
+                if (operation && syncCode === currentSyncCodeRef.current) {
+                    const epoch = getStorageState().epoch;
+                    const prior = pendingSyncRef.current;
+                    const pending = prior?.code === syncCode && prior.epoch === epoch ? prior : {code:syncCode, epoch};
+                    pending[operation] = true;
+                    pendingSyncRef.current = pending;
+                }
+                return false;
+            };
+            const releaseSyncLock = () => {
+                syncLockRef.current = false;
+                const pending = pendingSyncRef.current;
+                pendingSyncRef.current = null;
+                if (!pending || pending.code !== currentSyncCodeRef.current || pending.epoch !== getStorageState().epoch ||
+                    !canSyncStorage() || syncConflictRef.current) return;
+                if (pending.pull) pullForPollRef.current();
+                if (pending.push) triggerSyncUpload();
+            };
 
             const loadSyncCheckpoint = () => {
                 const raw = storage.getItem(SYNC_CHECKPOINT_KEY);
@@ -5508,7 +5545,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     console.warn('syncToCloud skipped: localTs is 0, need syncFromCloud first');
                     return;
                 }
-                if (!acquireSyncLock()) return; // 并发保护
+                if (!acquireSyncLock('push')) return;
                 setSyncStatus('syncing');
                 try {
                     let checkpoint = loadSyncCheckpoint();
@@ -5571,7 +5608,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
             const syncFromCloud = async () => {
                 if (!syncCode || !canSyncStorage() || syncConflictRef.current) return;
                 const storageEpoch = getStorageState().epoch;
-                if (!acquireSyncLock()) return; // 并发保护
+                if (!acquireSyncLock('pull')) return;
                 setSyncStatus('syncing');
                 try {
                     const resp = await syncFetch(`${SYNC_URL}?code=${encodeURIComponent(syncCode)}`);
@@ -5749,6 +5786,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
 
                 return () => {
                     stop();
+                    pendingSyncRef.current = null;
                     if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
                 };
             }, [syncCode]);
@@ -5959,7 +5997,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     totalCheckins: Object.values(childCheckins).reduce((sum, t) => sum + Object.keys(t).length, 0),
                     totalMinutes: Object.values(childCheckins).reduce((sum, t) => sum + Object.values(t).reduce((s, m) => s + m, 0), 0),
                     streak: currentStreak,
-                    earlyBirdStreak: childStats.earlyBirdStreak || 0,
+                    earlyBirdStreak: earlyBirdProgress(childStats, today),
                     weekendStreak: childStats.weekendStreak || 0,
                     today: { completed: todayCompleted, total: activeTasks.length, dailyMustTotal: dailyMust.length, minutes: todayMinutes },
                     week: { days: weekDays.size, minutes: weekMinutes },
@@ -6262,6 +6300,38 @@ ${context}
             
             // 每次渲染都将最新的 checkAchievements 同步到 Ref，让 setTimeout 始终调用最新版本
             checkAchievementsRef.current = checkAchievements;
+
+            const recordMorningCheckin = (date, at) => {
+                if (at.getHours() >= 9 || date !== dateObjToLocalKey(at)) return;
+                setStats(prev => {
+                    const child = prev[activeChild] || {};
+                    const next = recordMorning(child, date, at);
+                    return next === child ? prev : { ...prev, [activeChild]: next };
+                });
+            };
+
+            const earnedEarlyBird = Boolean(achievements[activeChild]?.early_bird);
+            const morningStats = stats[activeChild];
+            const qualifiesEarly = morningStats?.earlyBirdBestStreak >= 3 || morningStats?.earlyBirdStreak >= 3;
+            // A pull may connect days recorded separately on two offline devices.
+            useEffect(() => {
+                if (activeChild && !earnedEarlyBird && qualifiesEarly) {
+                    checkAchievementsRef.current('early_bird');
+                    triggerSyncUpload();
+                }
+            }, [activeChild, earnedEarlyBird, qualifiesEarly, triggerSyncUpload]);
+
+            useEffect(() => {
+                if (!activeChild || earnedEarlyBird || qualifiesEarly) return;
+                const days = historicalMornings(activeChild, checkins[activeChild], firstBloodRecords[activeChild], wheelHistory, readingToday);
+                if (!Object.keys(days).length) return;
+                setStats(prev => {
+                    const child = prev[activeChild] || {};
+                    const saved = child.earlyBirdDays || {};
+                    if (Object.keys(days).every(date => date in saved && (!days[date] || (saved[date] && saved[date] <= days[date])))) return prev;
+                    return { ...prev, [activeChild]: { ...child, ...mergeEarlyBird(child, { earlyBirdDays: days }) } };
+                });
+            }, [activeChild, earnedEarlyBird, qualifiesEarly, checkins, firstBloodRecords, wheelHistory, readingToday]);
 
             // 企业微信推送：等级提升检测
             const wecomPrevLevelRef = React.useRef({ child: null, level: null });
@@ -7249,6 +7319,7 @@ ${context}
 
                 const currentTask = (tasks[activeChild] || []).find(t => t.id === editingEntry.taskId);
                 if (!currentTask) return;
+                const now = new Date();
                 const isMulti = currentTask.multiCheckin && currentTask.frequencyType === 'daily_must';
                 const isEditMode = isMulti && sessionIndex !== null && sessionIndex >= 0;
                 // 多次打卡且设置了单位标签时，单位不能为 0
@@ -7295,7 +7366,7 @@ ${context}
                 // 1. 计算当前时刻的真实倍率
                 let multiplier = 1;
                 const childBuffs = activeBuffs[activeChild] || {};
-                const today = getLocalDateKey(0);
+                const today = dateObjToLocalKey(now);
                 const investStart = childBuffs.investStart || (childBuffs.investExpire ? dateKeySubtractDays(childBuffs.investExpire, 30) : today);
                 if (childBuffs.investMultiplier > 1 && childBuffs.investExpire && today <= childBuffs.investExpire && today >= investStart) {
                     multiplier = childBuffs.investMultiplier;
@@ -7464,43 +7535,7 @@ ${context}
                 const task = currentTasks.find(t => t.id === editingEntry.taskId);
                 if (!task) return; // 找不到任务就退出
 
-                // today 已在上文 (L17430) 声明，此处复用
-                const now = new Date();
-                
-                // --- 新增变量：用于暂存计算出的连续天数，传给 checkAchievements ---
-				let currentEarlyStreak = 0; 
-
-				if (editingEntry.date === today && now.getHours() < 9) {
-					// 1. 获取昨天的日期字符串
-					const yesterday = getLocalDateKey(-1);
-					// 2. 获取当前保存的状态
-					const childStats = stats[activeChild] || {};
-					const lastDate = childStats.earlyBirdLastDate;
-					const currentStreak = childStats.earlyBirdStreak || 0;
-
-					// 3. 计算新的连续天数
-					if (lastDate === yesterday) {
-						currentEarlyStreak = currentStreak + 1; // 连续了
-					} else if (lastDate === today) {
-						currentEarlyStreak = currentStreak;     // 今天已经记过了，保持不变
-					} else {
-						currentEarlyStreak = 1;                 // 中断了，重置为1
-					}
-
-					setStats(prev => {
-						const cStats = prev[activeChild] || {};
-						return { 
-							...prev, 
-							[activeChild]: { 
-								...cStats, 
-								earlyBirdCount: (cStats.earlyBirdCount || 0) + 1,
-								// --- 新增：保存连续记录 ---
-								earlyBirdStreak: currentEarlyStreak,
-								earlyBirdLastDate: today
-							} 
-						};
-					});
-				}
+                if (isMulti ? !isEditMode : editingEntry.isNew) recordMorningCheckin(editingEntry.date, now);
 				// --- 新增：周末连续打卡计算逻辑 ---
 				const dayOfWeek = now.getDay();
 				const isWeekend = dayOfWeek === 0 || dayOfWeek === 6; // 0是周日，6是周六
@@ -7569,7 +7604,7 @@ ${context}
                 }		
 
                 // 传入新的 checkins 与本次打卡完成时刻，用于黎明骑士/午夜派对等时间类成就
-                checkAchievements('checkin', { isWheelTriggered, currentEarlyStreak, currentWeekendStreak, isDeadlineClose, checkinTime: new Date() }, { checkins: newCheckins });
+                checkAchievements('checkin', { isWheelTriggered, currentWeekendStreak, isDeadlineClose, checkinTime: now }, { checkins: newCheckins });
                 
                 // 检测打卡里程碑
                 const totalCheckins = Object.values(newCheckins[activeChild] || {}).reduce((sum, taskRecord) => sum + getTaskTotalSessions(taskRecord), 0);
@@ -7811,7 +7846,8 @@ ${context}
                 if (!task) return;
                 const { valid, next, increment, finished } = progressChange(task, input, finish);
                 if (!valid) return;
-                const today = getLocalDateKey(0);
+                const at = new Date();
+                const today = dateObjToLocalKey(at);
                 const taskId = task.id;
                 const cfg = task.readingConfig || {};
                 const { reward, deadline } = readingAward(task, today);
@@ -7860,6 +7896,7 @@ ${context}
                     if (!finished) showToast('success', '阅读进度已更新，今日打卡奖励已领取。');
                     return;
                 }
+                recordMorningCheckin(today, at);
                 updateStats(activeChild, 'checkin', 1, { taskName: bookTitle(task), dateKey: today });
                 updateStats(activeChild, 'gold_earn', dailyReward, { source: 'task', dateKey: today });
 
@@ -7970,7 +8007,8 @@ ${context}
             // --- 【元气生活】生活习惯微打卡处理器 ---
             const handleHabitCheckin = (task, stepDelta = 1, isToggle = false) => {
                 if (!task) return;
-                const today = getLocalDateKey(0);
+                const at = new Date();
+                const today = dateObjToLocalKey(at);
                 const childData = checkins[activeChild] || {};
                 const taskData = childData[task.id] || {};
                 const curRaw = taskData[today];
@@ -8020,6 +8058,7 @@ ${context}
                 };
                 setCheckins(newCheckins);
                 removeDeletedCheckinTombstone(activeChild, task.id, today);
+                if (nextVal > curCount) recordMorningCheckin(today, at);
                 triggerSyncUpload();
 
                 // 发放奖励与统计更新

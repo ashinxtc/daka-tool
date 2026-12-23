@@ -2,6 +2,8 @@ import React from 'react';
 import { Trophy, XIcon, Lock } from '../icons.jsx';
 import { COLOR_PALETTES } from '../../data/themes.js';
 import { getTaskTotalSessions } from '../../utils/checkin.js';
+import { getLocalDateKey } from '../../utils/date.js';
+import { earlyBirdProgress } from '../../../shared/checkin-streaks.js';
 
 // 从全局 AchievementSystem / window.AchievementSystem 获取配置
 const getAchievementConfig = () => {
@@ -154,7 +156,7 @@ export const AchievementWallModal = ({ show, onClose, achievements, theme, check
 					case 'diamond_hands': return { current: spendingStats.max, target: 300 };
 					case 'bankruptcy': return { current: spendingStats.max, target: 800 };
 
-                    case 'early_bird': return { current: stats?.[activeChild]?.earlyBirdStreak ?? 0, target: 3 };
+                    case 'early_bird': return { current: earlyBirdProgress(stats?.[activeChild], getLocalDateKey()), target: 3 };
 
 					case 'collector': return { 
 						current: stats?.[activeChild]?.usedThemes?.length || 0, 

@@ -3,6 +3,7 @@
 import {readExchangeAction,processExchange,projectExchanges,removeMembers} from './server/linked-exchange.js';
 import {AccessError} from './server/family-access.js';
 import {reconcileReading} from './server/reading-sync.js';
+import {reconcileStreaks} from './server/streak-sync.js';
 import {readClaimAction,identifyLinked,applyClaimAction} from './server/family-claims.js';
 import {readSnapshot,writeSnapshot,deleteSnapshot} from './server/sync-family.js';
 import {CLAIMS_KEY,CLAIMS_PROTOCOL,claimKey,isClaimKey,omitClaimMembers,readClaims} from './shared/gold-claims.js';
@@ -177,10 +178,16 @@ export class SyncFamily {
         if(!data || typeof data!=='object' || Array.isArray(data))return fail(400,'INVALID_DATA','同步数据必须是对象。');
         const old=raw?JSON.parse(raw):null;
         const removed=validateProfiles(old,data,url.searchParams.get('forceWipe'));
-        if(!url.searchParams.get('forceWipe'))reconcileReading(old,data);
+        let streaksUpdated=false;
+        if(!url.searchParams.get('forceWipe')){
+            reconcileReading(old,data);
+            streaksUpdated=reconcileStreaks(old,data);
+        }
         if(!old && head && head.expires>Date.now())return fail(409,'RETRY_SYNC','尚未确认家庭状态，请稍后重试。');
         const current=state && old?omitClaimMembers(state,removed):null;
         let ts=typeof data._syncTs==='number'?data._syncTs:Date.now();
+        // A writer with stale dates must see the merged snapshot on its next poll.
+        if(streaksUpdated) data._syncTs=ts=Math.max(ts+1,Number(old?._syncTs||0)+1);
         const changedOrders=old&&orders.length&&removed.size?removeMembers(orders,removed):null;
         if(old&&head)ts=Math.max(ts,head.ts+1,Number(old._syncTs||0)+1);
         if(current||orders.length||CLAIMS_KEY in data||/-CLAIM-gc_|-EXCHANGE-exj_/.test(data.app_wheel_history))

@@ -41,6 +41,7 @@ async function setup(browser){
                 if(url.pathname.startsWith('/api/'))return route.fulfill({json:{ok:false}});
                 return route.continue();
             }else if(url.hostname==='sync.daka-tool.top'&&url.searchParams.get('code')===f.code){
+                if (control.beforeRead && url.pathname==='/' && request.method()==='GET') await control.beforeRead();
                 response=await worker.dispatchFetch(url.href,options);
             }else return route.abort();
             return route.fulfill({status:response.status,body:await response.text(),headers:Object.fromEntries(response.headers)});
@@ -130,6 +131,41 @@ test('linked checkout: child closed, simultaneous parents, response loss, reload
         expect(await clientLedger(tablet)).toEqual(expected);
         expect(s.errors).toEqual([]);
     }finally{await s.dispose();}
+});
+
+test('a verification refresh during an in-flight upload is not lost',async({browser})=>{
+    const s=await setup(browser);
+    let release;
+    try{
+        const control={}, child=await s.open('child','/',control);
+        await submit(child);
+        await expect(qr(child)).toBeVisible();
+        const [order]=await s.records();
+        const parent=await s.open('papa',s.link(order.id));
+        await expect(parent.locator('#confirmBtn')).toBeEnabled();
+        await child.waitForFunction(()=>window.storage.getItem('_sync_has_pulled_v1')==='1');
+        // Pause the upload's protocol probe, then settle while its lock is held.
+        const gate=new Promise(resolve=>{ release=resolve; });
+        let held=false;
+        control.beforeRead=()=>{
+            control.beforeRead=null;
+            held=true;
+            return gate;
+        };
+        await expect.poll(async()=>{
+            if(!held)await child.evaluate(()=>window.triggerSyncUpload(true));
+            return held;
+        }).toBe(true);
+        parent.once('dialog',d=>d.accept(order.verifyCode));
+        await parent.locator('#confirmBtn').click();
+        await expect(parent.getByRole('status')).toContainText('核销成功');
+        await expect(qr(child)).toHaveCount(0,{timeout:12000});
+        release();
+        const expected=[['小宇-EXCHANGE-'+order.id,-500]];
+        await expect.poll(()=>clientLedger(child),{timeout:15000}).toEqual(expected);
+        expect(ledger(await s.snapshot())).toEqual(expected);
+        expect(s.errors).toEqual([]);
+    }finally{release?.(); await s.dispose();}
 });
 
 test('linked checkout: unavailable order is never fabricated, live QR disappears and debit syncs once',async({browser})=>{
