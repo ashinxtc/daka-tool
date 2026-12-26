@@ -1,6 +1,7 @@
 import {isSecretKey} from '../../shared/access-policy.js';
 import {pinExchangeHistory} from '../../shared/gold-balance.js';
 import {CLAIMS_KEY,pinClaimHistory} from '../../shared/gold-claims.js';
+import {DELETED_TASKS, mergeTaskDeletions, taskDeletionWrites} from '../../shared/task-deletions.js';
 import {mergeEarlyBird, mergeWeekend} from '../../shared/checkin-streaks.js';
 // Baselines belong to the snapshot actually read; wall clocks never pick a winner.
 export const protectedSnapshot = snapshot => {
@@ -22,6 +23,16 @@ const localKeys = new Set(['app_sync_code','app_sync_last_time','app_test_mode']
 export const syncValues = (snapshot = {}) => Object.fromEntries(Object.entries(snapshot).filter(([k]) => k.startsWith('app_') && !localKeys.has(k)));
 
 export function mergeSyncSnapshots(base, local, remote, { resolve = {}, mergeKey } = {}) {
+    // Remove the same IDs from all three views before comparing rows. An
+    // offline edit to a deleted task cannot turn into an addition or conflict.
+    const prior = mergeTaskDeletions(base, local);
+    const deleted = mergeTaskDeletions(prior ? { ...local, [DELETED_TASKS]:JSON.stringify(prior) } : local, remote);
+    if (deleted) {
+        const clean = snapshot => ({ ...snapshot, ...taskDeletionWrites(snapshot || {}, deleted) });
+        base = clean(base);
+        local = clean(local);
+        remote = clean(remote);
+    }
     const protectedRemote=protectedSnapshot(remote);
     const conflicts = [];
     const merge = (b, l, r, path) => {

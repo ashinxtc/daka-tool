@@ -2,6 +2,7 @@
 // are archives. Only the new per-family settlement journal may be opened here.
 import {readExchangeAction,processExchange,projectExchanges,removeMembers} from './server/linked-exchange.js';
 import {AccessError} from './server/family-access.js';
+import {DELETED_TASKS,hasStaleTasks} from './shared/task-deletions.js';
 import {reconcileReading} from './server/reading-sync.js';
 import {reconcileStreaks} from './server/streak-sync.js';
 import {readClaimAction,identifyLinked,applyClaimAction} from './server/family-claims.js';
@@ -180,6 +181,7 @@ export class SyncFamily {
         const removed=validateProfiles(old,data,url.searchParams.get('forceWipe'));
         let streaksUpdated=false;
         if(!url.searchParams.get('forceWipe')){
+            if(hasStaleTasks(old,data))return fail(409,'TASKS_CHANGED','其他设备已删除任务，请先同步后重试。');
             reconcileReading(old,data);
             streaksUpdated=reconcileStreaks(old,data);
         }
@@ -187,6 +189,7 @@ export class SyncFamily {
         const current=state && old?omitClaimMembers(state,removed):null;
         let ts=typeof data._syncTs==='number'?data._syncTs:Date.now();
         // A writer with stale dates must see the merged snapshot on its next poll.
+        if(data[DELETED_TASKS] && data[DELETED_TASKS]!==old?.[DELETED_TASKS]) data._syncTs=ts=Math.max(ts,Number(old?._syncTs||0)+1);
         if(streaksUpdated) data._syncTs=ts=Math.max(ts+1,Number(old?._syncTs||0)+1);
         const changedOrders=old&&orders.length&&removed.size?removeMembers(orders,removed):null;
         if(old&&head)ts=Math.max(ts,head.ts+1,Number(old._syncTs||0)+1);

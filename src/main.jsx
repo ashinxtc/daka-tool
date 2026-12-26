@@ -10,6 +10,7 @@ import { isIOSSafari, isPWAStandalone } from './utils/platform';
 import { getCheckinEntries, getCheckinMinutes, getCheckinUnits, getCheckinSessionCount, getTaskTotalMinutes, getTaskTotalSessions } from './utils/checkin';
 import { isHabitTask, isReadingTask, isCalendarTask, makeCheckinTombstoneKey, parseCheckinTombstoneKey, isHistoryKeyTombstoned } from './utils/checkinSync';
 import { getLocalDateKey, dateKeySubtractDays, dateObjToLocalKey, tsToLocalDateKey, getDatesInRange, getMonthDates } from './utils/date';
+import { DELETED_TASKS, TASK_DATA_KEYS, mergeTaskDeletions, taskDeletionWrites } from '../shared/task-deletions.js';
 import { earlyBirdProgress, mergeEarlyBird, mergeWeekend } from '../shared/checkin-streaks.js';
 import { historicalMornings, recordMorning } from './utils/earlyBird.js';
 import { COLOR_PALETTES, BASE_THEME_IDS } from './data/themes';
@@ -3932,7 +3933,6 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 'app_pet_stats_v1',           // 宠物属性 { child: { ... } }
                 'app_pet_cooldowns_v1',       // 宠物冷却 { child: { ... } }
                 'app_pet_skill_cd_v1',        // 宠物技能CD { child: { ... } }
-                'app_deleted_tasks_v1',       // 任务删除墓碑 { child: { taskId: timestamp } }
                 'app_deleted_reading_books_v1', // 阅读藏书与待续书目删除墓碑 { child: { bookIdOrTitle: timestamp } }
                 'app_deleted_checkins_v1',    // 打卡记录删除墓碑 { child: { [`${taskId}::${date}`]: timestamp } }
             ]);
@@ -4612,20 +4612,13 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
             // 任务列表深度合并：{ child: [Task] }
             // 1. 按 child 并集；若某端某个 child 任务为空数组而另一端有任务，保留非空端（防新设备/未初始化空列表覆盖原有任务）
             // 2. 双方都有任务时，按 task.id 并集深度合并；同 id 冲突时以本地最新配置为准
-            // 3. 支持删除墓碑（app_deleted_tasks_v1）：若任务在 30 天内被本地主动删除，不从云端复活
+            // 3. 进入此处前已按两端的删除记录过滤任务和关联记录。
             const mergeTasks = (localObj, cloudObj) => {
                 if (!localObj || typeof localObj !== 'object' || !cloudObj || typeof cloudObj !== 'object') return null;
                 const merged = {};
                 const allChildren = new Set([...Object.keys(localObj), ...Object.keys(cloudObj)]);
                 let localChanged = false, cloudChanged = false;
 
-                let deletedTombstones = {};
-                try {
-                    const raw = storage.getItem('app_deleted_tasks_v1');
-                    if (raw) deletedTombstones = JSON.parse(raw);
-                } catch (e) {}
-
-                const now = Date.now();
                 const deletedProfileTombstones = getDeletedProfileTombstones();
 
                 allChildren.forEach(child => {
@@ -4665,18 +4658,12 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     }
 
                     // 双方皆有任务：按 task.id 并集深度合并
-                    const childTombstones = (deletedTombstones && typeof deletedTombstones === 'object') ? (deletedTombstones[child] || {}) : {};
                     const taskMap = new Map();
 
-                    // 1. 云端任务预载入（检查删除墓碑，30天内被删者不复活）
+                    // 1. 云端任务预载入
                     (cTasks || []).forEach(ct => {
                         if (!ct || !ct.id) return;
                         const idStr = String(ct.id);
-                        const deletedAt = childTombstones[idStr];
-                        if (deletedAt && (now - deletedAt < 30 * 86400000)) {
-                            cloudChanged = true;
-                            return;
-                        }
                         taskMap.set(idStr, { ...ct });
                     });
 
@@ -5178,6 +5165,17 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 const adoptVersions = {};
                 let needUpload = false;
 
+                // 删除优先于任务并集和逐键版本比较，包含一侧列表已清空的情况。
+                const deleted = mergeTaskDeletions(localSnapshot, cloudData);
+                if (deleted) {
+                    const localChanges = taskDeletionWrites(localSnapshot, deleted);
+                    const cloudChanges = taskDeletionWrites(cloudData, deleted);
+                    Object.assign(writes, localChanges);
+                    localSnapshot = { ...localSnapshot, ...localChanges };
+                    cloudData = { ...cloudData, ...cloudChanges };
+                    if (Object.keys(cloudChanges).length) needUpload = true;
+                }
+
                 // 优先处理成员除名墓碑：确保后续所有表（档案、任务、打卡、背包、宠物等）合并时都能立即感知最新墓碑
                 if ('app_deleted_profiles_v1' in cloudData) {
                     const localDelStr = ('app_deleted_profiles_v1' in localSnapshot) ? localSnapshot['app_deleted_profiles_v1'] : null;
@@ -5261,7 +5259,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 }
 
                 Object.entries(cloudData).forEach(([key, cloudVal]) => {
-                    if (key === '_syncTs' || key === '_keyVersions' || key === 'app_deleted_profiles_v1' || key === 'app_deleted_checkins_v1') return;
+                    if (key === DELETED_TASKS || key === '_syncTs' || key === '_keyVersions' || key === 'app_deleted_profiles_v1' || key === 'app_deleted_checkins_v1') return;
                     const localVal = (key in localSnapshot) ? localSnapshot[key] : null;
                     if (key === CLAIMS_KEY) {
                         if (localVal !== cloudVal) writes[key]=cloudVal;
@@ -5335,6 +5333,7 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                 let written = 0;
                 if (Object.keys(result.writes).length) {
                     const financialKeys = new Set(['app_wheel_history', CLAIMS_KEY, RECEIPTS_KEY, ESCROWS_KEY, 'app_stats_v1', 'app_parent_actions_v1', 'app_authorized_parents_v1', 'app_pending_evil_penalties_v2', 'app_evil_penalty_log_v1']);
+                    if (result.writes[DELETED_TASKS]) TASK_DATA_KEYS.forEach(key => financialKeys.add(key));
                     const financial = Object.fromEntries(Object.entries(result.writes).filter(([key]) => financialKeys.has(key)));
                     if (Object.keys(financial).length) commitDurable(financial);
                     for (const [key, value] of Object.entries(result.writes)) if (!financialKeys.has(key)) storage.setItem(key, value);
@@ -5353,6 +5352,12 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
             // 构建本地快照与版本表（只取云端包涉及的 key，避免全量遍历）
             const buildLocalSnapshot = (cloudData) => {
                 const snapshot = {};
+                if (cloudData[DELETED_TASKS] || storage.getItem(DELETED_TASKS)) {
+                    flushPendingState();
+                    for (const key of [...TASK_DATA_KEYS, 'app_profiles_v1', 'app_deleted_profiles_v1']) {
+                        if (!(key in cloudData)) snapshot[key] = storage.getItem(key);
+                    }
+                }
                 Object.keys(cloudData).forEach(key => {
                     if (key === '_syncTs' || key === '_keyVersions') return;
                     snapshot[key] = storage.getItem(key);
@@ -5573,6 +5578,13 @@ ${result.event ? `奇遇事件：${result.event.name}（${result.event.desc}）`
                     setSyncStatus('success');
                     setTimeout(() => setSyncStatus(''), 3000);
                 } catch (e) {
+                    if (e?.code === 'TASKS_CHANGED' && currentSyncCodeRef.current === syncCode && getStorageState().epoch === storageEpoch) {
+                        // A different device deleted a task after the last pull. Queue a
+                        // full merge behind this upload, even if the cached hash matches.
+                        storage.removeItem('_sync_last_hash');
+                        syncFromCloud();
+                        return;
+                    }
                     console.error('Sync upload failed:', e);
                     let msg = '上传失败';
                     if (e && e.message) {
@@ -9025,18 +9037,6 @@ ${context}
                     return added.id;
                 }
                 setTasks(prev => ({ ...prev, [activeChild]: [...(prev[activeChild]||[]), newTask] }));
-                // 清理此任务可能存在的删除墓碑
-                try {
-                    const rawTombstones = storage.getItem('app_deleted_tasks_v1');
-                    if (rawTombstones) {
-                        const tombstones = JSON.parse(rawTombstones);
-                        if (tombstones[activeChild] && tombstones[activeChild][String(newTask.id)]) {
-                            delete tombstones[activeChild][String(newTask.id)];
-                            storage.setItem('app_deleted_tasks_v1', JSON.stringify(tombstones));
-                            storage.markKeyVersion('app_deleted_tasks_v1');
-                        }
-                    }
-                } catch (e) {}
                 triggerSyncUpload();
                 return newTask.id;
             };
@@ -9049,54 +9049,23 @@ ${context}
             };
 
             const handleDeleteTask = (taskId) => {
-                if (!window.confirm('确定要删除这个任务吗？')) return;
-                setTasks(prev => ({ ...prev, [activeChild]: prev[activeChild].filter(t => t.id !== taskId) }));
-                
-                // 记录删除墓碑（防云端同步时误复活）
                 try {
-                    const rawTombstones = storage.getItem('app_deleted_tasks_v1');
-                    const tombstones = rawTombstones ? JSON.parse(rawTombstones) : {};
-                    if (!tombstones[activeChild]) tombstones[activeChild] = {};
-                    tombstones[activeChild][String(taskId)] = Date.now();
-                    storage.setItem('app_deleted_tasks_v1', JSON.stringify(tombstones));
-                    storage.markKeyVersion('app_deleted_tasks_v1');
-                } catch (e) {}
-                // 清理关联数据：checkins
-                setCheckins(prev => {
-                    const child = prev[activeChild];
-                    if (!child || !child[taskId]) return prev;
-                    const { [taskId]: _, ...rest } = child;
-                    return { ...prev, [activeChild]: rest };
-                });
-                // 清理关联数据：wheelHistory（TASK- 与 HABIT- 前缀）
-                setWheelHistory(prev => {
-                    const taskPrefix = `${activeChild}-TASK-${taskId}-`;
-                    const habitPrefix = `${activeChild}-HABIT-${taskId}-`;
-                    const timeRewardPrefix = `${activeChild}-TIME_REWARD-${taskId}-`;
-                    const next = { ...prev };
-                    Object.keys(next).forEach(k => {
-                        if (k.startsWith(taskPrefix) || k.startsWith(habitPrefix) || k.startsWith(timeRewardPrefix)) delete next[k];
-                    });
-                    return next;
-                });
-                // 清理关联数据：starHistory（STAR_CHECKIN- 与 STAR_HABIT- 前缀）
-                setStarHistory(prev => {
-                    const taskPrefix = `${activeChild}-STAR_CHECKIN-${taskId}-`;
-                    const habitPrefix = `${activeChild}-STAR_HABIT-${taskId}-`;
-                    const next = { ...prev };
-                    Object.keys(next).forEach(k => {
-                        if (k.startsWith(taskPrefix) || k.startsWith(habitPrefix)) delete next[k];
-                    });
-                    return next;
-                });
-                // 清理关联数据：repairedCheckins
-                setRepairedCheckins(prev => {
-                    const child = prev[activeChild];
-                    if (!child || !child[taskId]) return prev;
-                    const { [taskId]: _, ...rest } = child;
-                    return { ...prev, [activeChild]: rest };
-                });
+                    flushPendingState();
+                    const local = Object.fromEntries(TASK_DATA_KEYS.map(key => [key, storage.getItem(key)]));
+                    const changes = taskDeletionWrites(local, { [activeChild]: { [String(taskId)]: Date.now() } });
+                    if (!changes.app_tasks_v2) {
+                        showToast('warning', '任务已变更，请重新查看任务列表。');
+                        return false;
+                    }
+                    // Save the deletion and its exact records together, including offline.
+                    commitDurable(changes, ['_sync_last_hash']);
+                } catch (error) {
+                    console.error('Task deletion failed:', error);
+                    showToast('error', '未能保存删除操作，请检查本机存储后重试。');
+                    return false;
+                }
                 triggerSyncUpload();
+                return true;
             };
 
             const updateTaskSetting = (taskId, field, value) => {

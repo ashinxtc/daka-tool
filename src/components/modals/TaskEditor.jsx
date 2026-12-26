@@ -1,6 +1,6 @@
 import { bookTitle, readingAward, readingStatus, readingMeter } from '../../../shared/reading.js';
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Target } from '../icons';
+import { ChevronDown, Target, Trash2 } from '../icons';
 import { dateObjToLocalKey, getLocalDateKey } from '../../utils/date';
 import { HABIT_ICON_PRESETS } from '../habits';
 
@@ -234,11 +234,15 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
     return <form onSubmit={handleSubmit} onInvalid={handleInvalid} onInput={() => setError('')} translate="no" aria-labelledby="task-editor-title"
         className="notranslate rounded-2xl border border-slate-200/80 bg-white shadow-xs">
         <div className="grid gap-4 p-4 sm:p-5">
-            <header className="border-b border-slate-100 pb-3">
+            <header className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <h3 id="task-editor-title" ref={titleRef} tabIndex={-1} className="flex items-center gap-2 text-base font-bold text-slate-800 outline-none">
                     <Target aria-hidden="true" className={`size-5 ${theme.primary}`} />
                     {task ? '编辑任务' : readingOnly ? '新增书目' : '新增任务'}
                 </h3>
+                {task && onDelete && <button type="button" onClick={onDelete}
+                    className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 ${focusClass}`}>
+                    <Trash2 aria-hidden="true" className="size-4" />删除任务
+                </button>}
             </header>
 
             <Field label={freq === 'reading' ? (reading.mode === 'count' ? '阅读计划名称' : '书名') : '任务名称'}>
@@ -354,7 +358,6 @@ export default function TaskEditor({ task, theme, onSave, onCancel, onDelete, cu
                         options={[[ '', '无关联'], ['math_olympiad', '奥数思维天梯'], ['school_math', '校内数学天梯'], ['school_chinese', '校内语文天梯'], ['school_science', '校内科学天梯'], ['school_english', '校内英语天梯']]} />
                     {draft.linkedSubject === task?.linkedSubject && curriculum}
                 </Options>
-                {task && <button type="button" onClick={onDelete} className={`min-h-11 justify-self-start rounded-lg px-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 ${focusClass}`}>删除任务</button>}
             </Options>
         </div>
 

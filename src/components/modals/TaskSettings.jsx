@@ -1,11 +1,19 @@
 import { bookTitle, readingStatus } from '../../../shared/reading.js';
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Plus, Target } from '../icons';
+import { ChevronRight, Plus, Target, Trash2 } from '../icons';
 import { COLOR_PALETTES } from '../../data/themes';
 import TaskEditor, { getTaskFrequency, TASK_FREQUENCIES } from './TaskEditor';
 
 const focusClass = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600';
 const frequencyLabels = Object.fromEntries(TASK_FREQUENCIES);
+const taskTitle = task => getTaskFrequency(task) === 'reading' ? bookTitle(task) : task.name;
+
+function recordSummary(record) {
+    const dates = Object.keys(record || {});
+    if (!dates.length) return '暂无打卡记录';
+    const latest = dates.reduce((a, b) => a > b ? a : b);
+    return `有 ${dates.length} 天记录 · 最近 ${latest}`;
+}
 
 function isCompleted(task, records) {
     const freq = getTaskFrequency(task);
@@ -73,18 +81,32 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
         setEditor(null);
     }
 
+    function requestDelete(task) {
+        const title = taskTitle(task);
+        const summary = recordSummary(records[task.id]);
+        if (!window.confirm(`确定删除${child}的「${title}」吗？\n${summary}\n\n该任务的打卡、补签和关联的金元宝、星星记录会一起删除，无法撤销。`)) return;
+        if (deleteTask(task.id) === false) return;
+        setEditor(null);
+        setSaved({ id: null, message: `已删除「${title}」` });
+    }
+
     if (editorOpen) {
         const subject = editedTask?.linkedSubject;
         return <TaskEditor readingOnly={editor.reading} task={editedTask} theme={theme} onSave={saveTask}
             onCancel={() => {
                 setEditor(null);
                 requestAnimationFrame(() => addButtonRef.current?.focus());
-            }} onDelete={() => deleteTask(editedTask.id)}
+            }} onDelete={editedTask ? () => requestDelete(editedTask) : undefined}
             curriculum={subject && <CurriculumProgress child={child} subject={subject}
                 progress={curriculumProgress?.[subject]} onVerify={verifyCurriculum} />} />;
     }
 
     const managed = tasks.filter(t => !t.readingConfig?.shelfRemoved);
+    const titleCounts = new Map();
+    for (const task of managed) {
+        const title = taskTitle(task);
+        titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+    }
     const visible = managed.filter(matchesFilter);
     const completed = visible.filter(task => isCompleted(task, records));
     const paused = visible.filter(task => getTaskFrequency(task) === 'reading' && readingStatus(task) === 'paused');
@@ -102,18 +124,26 @@ export default function TaskSettings({ child, theme = COLOR_PALETTES.rose, tasks
             </li>;
         }
         const highlighted = saved?.id === task.id;
-        return <li key={task.id}>
+        const title = taskTitle(task);
+        const labelId = `task-label-${task.id}`;
+        return <li key={task.id} className={`flex items-center rounded-xl border ${highlighted ? `${theme.border} ${theme.lightBg}` : 'border-slate-200 bg-slate-50/70 hover:border-slate-300'}`}>
             <button type="button" ref={highlighted ? savedRowRef : null}
                 onClick={() => { setSaved(null); setEditor({ taskId: task.id }); }}
-                className={`group flex min-h-14 w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left ${focusClass} ${highlighted ? `${theme.border} ${theme.lightBg}` : 'border-slate-200 bg-slate-50/70 hover:border-slate-300'}`}>
-                <span className="min-w-0 flex-1">
-                    <span className="block break-words text-sm font-semibold text-slate-900">{reading ? bookTitle(task) : task.name}</span>
+                className={`flex min-h-14 min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-2.5 text-left ${focusClass}`}>
+                <span id={labelId} className="min-w-0 flex-1">
+                    <span className="block break-words text-sm font-semibold text-slate-900">{title}</span>
                     <span className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-600">
                         <span>{taskDescription(task)}</span>
                         {task.reward !== undefined && <span>{task.reward === 0 ? '无基础奖励' : `${task.reward} 金元宝/次`}</span>}
                     </span>
+                    {titleCounts.get(title) > 1 && <span className="mt-1 block text-xs font-medium text-slate-600">{recordSummary(records[task.id])}</span>}
                 </span>
                 <ChevronRight className="size-4 shrink-0 text-slate-500" aria-hidden="true" />
+            </button>
+            <span aria-hidden="true" className="h-6 w-px bg-slate-200" />
+            <button type="button" onClick={() => requestDelete(task)} aria-describedby={labelId}
+                className={`mx-1 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 sm:px-3 sm:text-sm ${focusClass}`}>
+                <Trash2 aria-hidden="true" className="hidden size-4 sm:block" />删除
             </button>
         </li>;
     };

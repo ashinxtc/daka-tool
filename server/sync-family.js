@@ -1,4 +1,5 @@
 import {FamilyAccess,AccessError} from './family-access.js';
+import {hasStaleTasks} from '../shared/task-deletions.js';
 import {reconcileReading} from './reading-sync.js';
 import {reconcileStreaks} from './streak-sync.js';
 import {FamilyExchange} from './family-exchange.js';
@@ -182,6 +183,7 @@ export class SyncFamily {
                 protectClaimWrites(previous,data);
                 const accepted=await this.access.validateWrite(user,data,previous,tx);
                 if(user?.role!=='parent'){
+                    if (hasStaleTasks(previous,accepted)) return json({ error:'其他设备已删除任务，请先同步后重试。', code:'REVISION_CONFLICT', revision:head.revision },409,head.revision);
                     reconcileReading(previous,accepted);
                     reconcileStreaks(previous,accepted);
                 }

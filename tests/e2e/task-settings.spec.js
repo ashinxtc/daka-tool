@@ -121,6 +121,64 @@ function tasksInStorage(page) {
     return page.evaluate(child => JSON.parse(window.storage.getItem('app_tasks_v2'))[child], child);
 }
 
+test('duplicate habits can be distinguished and deleted from the list or editor without expanding options', async ({ page }) => {
+    const habit = { name: '眼保健操', frequencyType: 'habit', reward: 1, habitConfig: { isHabit: true, mode: 'check' } };
+    const used = { ...habit, id: 'used' };
+    const checkins = { [child]: { used: { [today]: 1 } } };
+    const rewards = { [`${child}-HABIT-used-${today}_1794790800000`]: 1 };
+    const stars = { [`${child}-STAR_HABIT-used-${today}`]: 1 };
+    await openApp(page, { extra: {
+        app_tasks_v2: { [child]: [used, { ...habit, id: 'empty' }] },
+        app_checkins_v2: checkins, app_wheel_history: rewards, app_star_history_v1: stars,
+    } });
+    const rows = page.getByRole('list', { name: '进行中的任务' }).getByRole('listitem');
+    const empty = rows.filter({ hasText: '暂无打卡记录' });
+    const previous = rows.filter({ hasText: '有 1 天记录' });
+    await expect(previous).toContainText(today);
+    const remove = empty.getByRole('button', { name: '删除', exact: true });
+    await expect(remove).toBeVisible();
+    const confirm = async (button, accept) => {
+        const prompt = page.waitForEvent('dialog');
+        const click = button.click();
+        const dialog = await prompt;
+        const message = dialog.message();
+        if (accept) await dialog.accept();
+        else await dialog.dismiss();
+        await click;
+        expect(message).toContain(child);
+        expect(message).toContain(habit.name);
+        expect(message).toContain('金元宝');
+        expect(message).toContain('星星');
+        return message;
+    };
+    expect(await confirm(remove, false)).toContain('暂无打卡记录');
+    await expect(rows).toHaveCount(2);
+    await previous.getByRole('button', { name: /眼保健操/ }).click();
+    const editor = page.getByRole('form', { name: '编辑任务' });
+    const editRemove = editor.getByRole('button', { name: '删除任务' });
+    await expect(editRemove).toBeVisible();
+    expect(await confirm(editRemove, false)).toContain('有 1 天记录');
+    await editor.getByRole('button', { name: '取消' }).click();
+    await confirm(remove, true);
+    await expect(rows).toHaveCount(1);
+    await expect.poll(async () => (await tasksInStorage(page)).map(t => t.id)).toEqual(['used']);
+    await page.reload();
+    await openSettings(page);
+    await expect(rows).toHaveCount(1);
+    const saved = await page.evaluate(child => {
+        const read = key => JSON.parse(window.storage.getItem(key));
+        return { checkins: read('app_checkins_v2'), rewards: read('app_wheel_history'), stars: read('app_star_history_v1'),
+            deleted: Object.keys(read('app_deleted_tasks_v1')[child]) };
+    }, child);
+    expect(saved).toEqual({ checkins, rewards, stars, deleted: ['empty'] });
+    await rows.getByRole('button', { name: /眼保健操/ }).click();
+    await confirm(editRemove, true);
+    await expect.poll(() => tasksInStorage(page)).toEqual([]);
+    await page.getByRole('button', { name: '新增任务' }).click();
+    await expect(page.getByRole('form', { name: '新增任务' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '删除任务' })).toHaveCount(0);
+});
+
 test('weekly task saves once with advanced options and zero reward, then edits without changing its ID', async ({ page }) => {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -202,13 +260,15 @@ test('old weekend rules stay inactive on a qualifying Sunday and both legacy tas
         app_wheel_history: { [previousReward]: 5 },
     } });
     const list = page.getByRole('list', { name: '进行中的任务' });
-    await expect(list.getByRole('button')).toHaveCount(2);
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+    await expect(list.getByRole('button', { name: '删除', exact: true })).toHaveCount(2);
     await expect(list.getByRole('button').first()).toContainText('钢琴练习');
     await expect(page.getByText(/周末冲刺|完美周末达成|周末结算/)).toHaveCount(0);
     await expect(page.locator('[title="核心任务"], [title="日常任务"]')).toHaveCount(0);
     await expect(list).not.toContainText(/核心任务|日常任务/);
     await page.getByLabel('按打卡方式筛选').selectOption('daily_must');
-    await expect(list.getByRole('button')).toHaveCount(1);
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+    await expect(list.getByRole('button', { name: '删除', exact: true })).toHaveCount(1);
     await list.getByRole('button', { name: /数学练习/ }).click();
     const editor = page.getByRole('form', { name: '编辑任务' });
     await editor.getByLabel('任务名称').fill('每日口算');
